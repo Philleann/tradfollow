@@ -226,15 +226,38 @@
             </button>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2 text-xs">
-            <span class="text-[var(--muted-foreground)]">Load Trad Preset:</span>
-            <select id="sel-preset" class="px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-xs">
-              <option value="kesh">The Kesh Jig (G Maj, 6/8)</option>
-              <option value="cooleys">Cooley's Reel (E Dor, 4/4)</option>
-              <option value="drowsy">Drowsy Maggie (E Dor, 4/4)</option>
-              <option value="sheebeg">Sheebeg &amp; Sheemore (D Maj, Air)</option>
-              <option value="blank">Blank 16-Bar Sheet (Teach Fresh)</option>
-            </select>
+          <div class="flex flex-wrap items-center gap-3 text-xs">
+            <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]" title="Off by default — TradFollow interprets your beat automatically">
+              <input id="opt-teach-click" type="checkbox" class="accent-[var(--primary)]" />
+              <span>Teach Click</span>
+            </label>
+            <div class="flex items-center gap-1.5">
+              <span class="text-[var(--muted-foreground)]">Load Trad Preset:</span>
+              <select id="sel-preset" class="px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-xs">
+                <option value="kesh">The Kesh Jig (G Maj, 6/8)</option>
+                <option value="cooleys">Cooley's Reel (E Dor, 4/4)</option>
+                <option value="drowsy">Drowsy Maggie (E Dor, 4/4)</option>
+                <option value="sheebeg">Sheebeg &amp; Sheemore (D Maj, Air)</option>
+                <option value="blank">Blank 16-Bar Sheet (Teach Fresh)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4-Beat Lead-In & Beat Interpreter Banner (visible during Teach Mode) -->
+        <div id="teach-leadin-banner" class="hidden rounded-lg border border-[var(--primary)] bg-[var(--background)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div class="space-y-0.5">
+            <div id="teach-phase-title" class="text-xs font-semibold text-[var(--primary)]">Waiting for your 4-beat lead-in...</div>
+            <div id="teach-phase-sub" class="text-xs text-[var(--muted-foreground)]">Play 4 steady beats or a 4-beat lead-in phrase (no metronome). Bar 1 starts automatically on beat 5.</div>
+          </div>
+          <div class="flex items-center gap-2">
+            <div id="leadin-dots" class="flex items-center gap-1.5">
+              <span data-beat="1" class="leadin-dot w-7 h-7 rounded-full border border-[var(--border)] bg-[var(--card)] text-xs font-mono font-bold flex items-center justify-center">1</span>
+              <span data-beat="2" class="leadin-dot w-7 h-7 rounded-full border border-[var(--border)] bg-[var(--card)] text-xs font-mono font-bold flex items-center justify-center">2</span>
+              <span data-beat="3" class="leadin-dot w-7 h-7 rounded-full border border-[var(--border)] bg-[var(--card)] text-xs font-mono font-bold flex items-center justify-center">3</span>
+              <span data-beat="4" class="leadin-dot w-7 h-7 rounded-full border border-[var(--border)] bg-[var(--card)] text-xs font-mono font-bold flex items-center justify-center">4</span>
+            </div>
+            <span id="teach-detected-bpm" class="text-xs font-mono tabular-nums px-2 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">BPM: --</span>
           </div>
         </div>
 
@@ -540,13 +563,25 @@
     candidateMidi: null,
     candidateFrames: 0,
     liveRms: 0,
+    prevRms: 0,
     smoothedRms: 0,
     lastOnsetTime: 0,
+    lastAmpOnsetMs: 0,
     onsetIntervals: [],
     recentPCs: [], // pitch classes detected in recent window (for follower & freejam)
     freeJamChord: 'G',
     freeJamLastChange: 0,
     lastAirTriggerBar: -1,
+
+    // Click-free Teach Mode (4-beat run-in + beat interpreter)
+    teachPhase: 'idle', // 'idle' | 'waiting' | 'leadin' | 'recording'
+    teachLeadInBeat: 0,
+    teachLeadInOnsets: [],
+    teachBeatMs: 545,
+    teachRecordStartMs: 0,
+    teachEvents: [],
+    teachAllOnsets: [],
+    teachTickTimer: null,
 
     // Guitar & MIDI
     guitarVolume: 0.75,
@@ -852,6 +887,8 @@
   // 6. MELODY TRACKING, ORNAMENT FILTERING & LIVE SCORE FOLLOWING
   // =========================================================================
   function ingestLivePitch(freq, rms, nowMs) {
+    const prevRms = state.liveRms;
+    state.prevRms = prevRms;
     state.liveRms = rms;
     state.smoothedRms = state.smoothedRms * 0.8 + rms * 0.2;
 
@@ -874,12 +911,20 @@
       state.candidateFrames = 1;
     }
 
+    let firedPitchOnset = false;
     if (state.candidateFrames >= requireStable && midi !== null) {
       if (midi !== state.stableNoteMidi) {
-        // Note change onset!
+        firedPitchOnset = true;
         handleNoteOnset(midi, nowMs);
       }
       state.stableNoteMidi = midi;
+    }
+
+    // Amplitude / articulation onset detection (catches repeated tongued notes, bellows pushes, or lead-in taps)
+    const gate = Number($('slider-gate').value) / 1000;
+    if (!firedPitchOnset && rms > gate * 1.35 && rms > prevRms * 1.45 && (nowMs - state.lastAmpOnsetMs) > 135) {
+      state.lastAmpOnsetMs = nowMs;
+      handleRhythmicPulse(state.stableNoteMidi ?? midi, nowMs);
     }
 
     $('live-note').textContent = midi ? midiToName(midi) : '--';
@@ -889,45 +934,50 @@
     if (state.pitchHistory.length > 140) state.pitchHistory.shift();
   }
 
+  // Called for amplitude-only pulses (e.g. same note articulated twice or 4-beat lead-in taps)
+  function handleRhythmicPulse(midi, nowMs) {
+    if (state.isTeaching) {
+      handleTeachOnset(midi, nowMs);
+      return;
+    }
+    updateLiveTempoFromOnset(nowMs);
+  }
+
+  function updateLiveTempoFromOnset(nowMs) {
+    if (!$('opt-follow-tempo').checked || state.rhythm === 'air') return;
+    const dt = nowMs - state.lastOnsetTime;
+    state.lastOnsetTime = nowMs;
+    if (dt > 130 && dt < 650) {
+      state.onsetIntervals.push(dt);
+      if (state.onsetIntervals.length > 12) state.onsetIntervals.shift();
+      if (state.onsetIntervals.length >= 6) {
+        const sorted = [...state.onsetIntervals].sort((a, b) => a - b);
+        const med = sorted[Math.floor(sorted.length / 2)];
+        const mult = (state.rhythm === 'jig' || state.rhythm === 'slipjig') ? 3 : 2;
+        const estBpm = 60000 / (med * mult);
+        if (estBpm >= state.bpm * 0.72 && estBpm <= state.bpm * 1.32) {
+          state.liveBpm = state.liveBpm * 0.88 + estBpm * 0.12;
+          $('live-bpm').textContent = Math.round(state.liveBpm);
+        }
+      }
+    }
+  }
+
   function handleNoteOnset(midi, nowMs) {
     const pc = ((midi % 12) + 12) % 12;
     state.recentPCs.push({ pc, midi, time: nowMs });
     if (state.recentPCs.length > 16) state.recentPCs.shift();
 
-    // Update Free Jam recent note chips
     if (state.activeTab === 'freejam') {
       renderFreeJamHistory();
     }
 
-    // Adaptive tempo tracking from note articulation intervals
-    if ($('opt-follow-tempo').checked && state.rhythm !== 'air') {
-      const dt = nowMs - state.lastOnsetTime;
-      state.lastOnsetTime = nowMs;
-      if (dt > 130 && dt < 650) {
-        state.onsetIntervals.push(dt);
-        if (state.onsetIntervals.length > 12) state.onsetIntervals.shift();
-        if (state.onsetIntervals.length >= 6) {
-          // Estimate beat period from median subdivision
-          const sorted = [...state.onsetIntervals].sort((a, b) => a - b);
-          const med = sorted[Math.floor(sorted.length / 2)];
-          const mult = (state.rhythm === 'jig' || state.rhythm === 'slipjig') ? 3 : 2;
-          const estBpm = 60000 / (med * mult);
-          if (estBpm >= state.bpm * 0.72 && estBpm <= state.bpm * 1.32) {
-            state.liveBpm = state.liveBpm * 0.88 + estBpm * 0.12;
-            $('live-bpm').textContent = Math.round(state.liveBpm);
-          }
-        }
-      }
+    if (state.isTeaching) {
+      handleTeachOnset(midi, nowMs);
+      return;
     }
 
-    // If Teaching Mode is active: record pitch class into current bar
-    if (state.isTeaching && state.bars[state.currentBar]) {
-      const bar = state.bars[state.currentBar];
-      bar.pcCounts[pc] = (bar.pcCounts[pc] || 0) + 1;
-      bar.taught = true;
-      bar.chord = inferBestChord(bar.pcCounts, state.mode);
-      renderBarGrids();
-    }
+    updateLiveTempoFromOnset(nowMs);
 
     // If Playing in Slow Air (Rubato) mode: trigger guitar on phrase landings
     if (state.isPlaying && state.rhythm === 'air') {
@@ -942,6 +992,222 @@
     if (state.isPlaying && state.activeTab === 'freejam' && state.rhythm !== 'air') {
       maybeUpdateFreeJamChord(nowMs, false);
     }
+  }
+
+  // =========================================================================
+  // 6B. CLICK-FREE TEACH MODE: 4-BEAT RUN-IN & AUTOMATIC BEAT INTERPRETER
+  // =========================================================================
+  function estimateBeatMsFromOnsets(onsets) {
+    if (onsets.length < 2) return state.teachBeatMs;
+    const intervals = [];
+    for (let i = 1; i < onsets.length; i++) {
+      const dt = onsets[i] - onsets[i - 1];
+      if (dt >= 110 && dt <= 1250) intervals.push(dt);
+    }
+    if (intervals.length === 0) return state.teachBeatMs;
+
+    intervals.sort((a, b) => a - b);
+    const med = intervals[Math.floor(intervals.length / 2)];
+    const spec = RHYTHM_PATTERNS[state.rhythm] || RHYTHM_PATTERNS.reel;
+
+    // If intervals are already in direct beat range (~50-175 BPM = 340..1200ms), use directly.
+    // Otherwise (fast 8th notes / jig triplets), multiply by subdivision per beat.
+    let beatMs = med;
+    if (med < 340) {
+      beatMs = med * spec.subDivPerBeat;
+    }
+    // Keep within musical trad BPM bounds (50..165 BPM => 363..1200ms)
+    while (beatMs < 363) beatMs *= 2;
+    while (beatMs > 1200) beatMs /= 2;
+    return beatMs;
+  }
+
+  function updateLeadInUI() {
+    const banner = $('teach-leadin-banner');
+    if (!state.isTeaching) {
+      banner.classList.add('hidden');
+      return;
+    }
+    banner.classList.remove('hidden');
+
+    const dots = document.querySelectorAll('.leadin-dot');
+    dots.forEach((dot) => {
+      const n = Number(dot.dataset.beat);
+      const active = (state.teachPhase === 'leadin' && n <= state.teachLeadInBeat) || state.teachPhase === 'recording';
+      dot.style.background = active ? 'var(--primary)' : 'var(--card)';
+      dot.style.color = active ? 'var(--primary-foreground)' : 'var(--muted-foreground)';
+      dot.style.borderColor = active ? 'var(--primary)' : 'var(--border)';
+    });
+
+    const bpmStr = state.teachPhase === 'waiting' ? '--' : Math.round(60000 / state.teachBeatMs);
+    $('teach-detected-bpm').textContent = `BPM: ${bpmStr}`;
+
+    if (state.teachPhase === 'waiting') {
+      $('teach-phase-title').textContent = 'Listening — waiting for your 4-beat lead-in...';
+      $('teach-phase-sub').textContent = 'Play 4 steady beats or a 4-beat lead-in phrase (no metronome). Bar 1 starts automatically on beat 5.';
+    } else if (state.teachPhase === 'leadin') {
+      $('teach-phase-title').textContent = `4-Beat Lead-In: Beat ${state.teachLeadInBeat} of 4 — interpreting your tempo...`;
+      $('teach-phase-sub').textContent = 'Keep going — Bar 1 will begin seamlessly right after Beat 4.';
+    } else if (state.teachPhase === 'recording') {
+      $('teach-phase-title').textContent = `Recording Bar ${state.currentBar + 1} of 16 (Click-Free, Beat-Tracked)`;
+      $('teach-phase-sub').textContent = 'Play naturally — chords are harmonizing live. Click Stop when finished to lock in your tune.';
+    }
+  }
+
+  function handleTeachOnset(midi, nowMs) {
+    // Ignore duplicate rapid triggers (<105ms)
+    const lastAll = state.teachAllOnsets[state.teachAllOnsets.length - 1] || 0;
+    if (nowMs - lastAll < 105 && state.teachPhase !== 'recording') return;
+
+    if (state.teachPhase === 'waiting') {
+      state.teachPhase = 'leadin';
+      state.teachLeadInOnsets = [nowMs];
+      state.teachAllOnsets = [nowMs];
+      state.teachLeadInBeat = 1;
+      state.teachBeatMs = 60000 / state.bpm;
+      updateLeadInUI();
+      return;
+    }
+
+    if (state.teachPhase === 'leadin') {
+      const prev = state.teachLeadInOnsets[state.teachLeadInOnsets.length - 1];
+      const dt = nowMs - prev;
+      state.teachLeadInOnsets.push(nowMs);
+      state.teachAllOnsets.push(nowMs);
+
+      // Update interpreted beat duration from lead-in onsets
+      state.teachBeatMs = estimateBeatMsFromOnsets(state.teachLeadInOnsets);
+      const estBpm = Math.max(50, Math.min(165, Math.round(60000 / state.teachBeatMs)));
+      state.bpm = estBpm;
+      state.liveBpm = estBpm;
+      $('input-bpm').value = estBpm;
+      $('live-bpm').textContent = estBpm;
+
+      // Determine how many beats have elapsed in the 4-beat lead-in
+      const t0 = state.teachLeadInOnsets[0];
+      if (dt >= 330 && dt <= 1250) {
+        // Direct steady beat pulses (1 -> 2 -> 3 -> 4 -> Bar 1!)
+        state.teachLeadInBeat++;
+      } else {
+        // Playing subdivisions (e.g. 8ths/triplets) during lead-in
+        state.teachLeadInBeat = Math.floor((nowMs - t0) / state.teachBeatMs) + 1;
+      }
+
+      if (state.teachLeadInBeat >= 5 || (nowMs - t0) >= state.teachBeatMs * 3.85) {
+        beginTeachRecording(nowMs, midi);
+      } else {
+        updateLeadInUI();
+      }
+      return;
+    }
+
+    if (state.teachPhase === 'recording') {
+      if (nowMs - lastAll >= 105) {
+        state.teachAllOnsets.push(nowMs);
+        // Smoothly keep refining beat interpretation as the musician plays
+        if (state.teachAllOnsets.length >= 6) {
+          const recentOnsets = state.teachAllOnsets.slice(-14);
+          const estMs = estimateBeatMsFromOnsets(recentOnsets);
+          state.teachBeatMs = state.teachBeatMs * 0.82 + estMs * 0.18;
+          const estBpm = Math.max(50, Math.min(165, Math.round(60000 / state.teachBeatMs)));
+          state.liveBpm = estBpm;
+          $('live-bpm').textContent = estBpm;
+        }
+      }
+
+      if (midi != null) {
+        const pc = ((midi % 12) + 12) % 12;
+        state.teachEvents.push({ timeMs: nowMs - state.teachRecordStartMs, pc, midi });
+        const bar = state.bars[state.currentBar];
+        if (bar) {
+          bar.pcCounts[pc] = (bar.pcCounts[pc] || 0) + 1;
+          bar.taught = true;
+          bar.chord = inferBestChord(bar.pcCounts, state.mode);
+          renderBarGrids();
+        }
+      }
+    }
+  }
+
+  function beginTeachRecording(startMs, firstMidi) {
+    state.teachPhase = 'recording';
+    state.teachLeadInBeat = 4;
+    state.teachRecordStartMs = startMs;
+    state.currentBar = 0;
+    state.currentSubBeat = 0;
+    state.teachEvents = [];
+
+    if (firstMidi != null) {
+      const pc = ((firstMidi % 12) + 12) % 12;
+      state.teachEvents.push({ timeMs: 0, pc, midi: firstMidi });
+      state.bars[0].pcCounts[pc] = 1;
+      state.bars[0].taught = true;
+      state.bars[0].chord = inferBestChord(state.bars[0].pcCounts, state.mode);
+    }
+
+    const ac = ensureAudio();
+    state.nextStepTime = ac.currentTime + (state.teachBeatMs / 1000) / (RHYTHM_PATTERNS[state.rhythm]?.subDivPerBeat || 2);
+    if (!state.schedulerTimer) {
+      state.schedulerTimer = setInterval(runScheduler, 25);
+    }
+    updateLeadInUI();
+    renderBarGrids();
+  }
+
+  function tickTeachWatcher() {
+    if (!state.isTeaching) return;
+    const nowMs = performance.now();
+
+    if (state.teachPhase === 'leadin' && state.teachLeadInOnsets.length > 0) {
+      const t0 = state.teachLeadInOnsets[0];
+      const elapsedBeats = Math.floor((nowMs - t0) / state.teachBeatMs) + 1;
+      if (elapsedBeats > state.teachLeadInBeat && elapsedBeats <= 4) {
+        state.teachLeadInBeat = elapsedBeats;
+        updateLeadInUI();
+      }
+      // Automatically enter Bar 1 right after Beat 4 completes
+      if ((nowMs - t0) >= state.teachBeatMs * 4.0) {
+        beginTeachRecording(nowMs, state.stableNoteMidi);
+      }
+    }
+  }
+
+  // Post-pass refinement: re-slice recorded melody notes onto the true interpreted beat grid
+  function finalizeTaughtTune() {
+    if (state.teachEvents.length < 3) return;
+
+    const refinedBeatMs = estimateBeatMsFromOnsets(state.teachAllOnsets);
+    const refinedBpm = Math.max(50, Math.min(165, Math.round(60000 / refinedBeatMs)));
+    state.bpm = refinedBpm;
+    state.liveBpm = refinedBpm;
+    $('input-bpm').value = refinedBpm;
+    $('live-bpm').textContent = refinedBpm;
+
+    const spec = RHYTHM_PATTERNS[state.rhythm] || RHYTHM_PATTERNS.reel;
+    const beatsPerBar = spec.stepsPerBar / spec.subDivPerBeat;
+    const barMs = refinedBeatMs * beatsPerBar;
+
+    // Re-bucket all recorded notes cleanly into bars 0..15
+    state.bars.forEach(b => { b.pcCounts = {}; b.taught = false; });
+    let maxBarTaught = 0;
+    for (const ev of state.teachEvents) {
+      const barIdx = Math.floor(ev.timeMs / barMs);
+      if (barIdx >= 0 && barIdx < 16) {
+        const bar = state.bars[barIdx];
+        bar.pcCounts[ev.pc] = (bar.pcCounts[ev.pc] || 0) + 1;
+        bar.taught = true;
+        if (barIdx > maxBarTaught) maxBarTaught = barIdx;
+      }
+    }
+
+    state.bars.forEach((bar) => {
+      if (bar.taught) {
+        bar.chord = inferBestChord(bar.pcCounts, state.mode);
+      }
+    });
+
+    $('follow-confidence').textContent = `Taught ${maxBarTaught + 1} bars @ ${refinedBpm} BPM — ready to follow!`;
+    renderBarGrids();
   }
 
   // Score best DADGAD chord in current mode for a pitch-class histogram
@@ -1094,20 +1360,34 @@
 
     state.isTeaching = teaching;
     state.isPlaying = true;
-    state.currentBar = 0;
+    state.currentBar = teaching ? -1 : 0;
     state.currentSubBeat = 0;
     state.liveBpm = state.bpm;
     state.nextStepTime = ac.currentTime + 0.06;
 
     if (teaching) {
+      if (!state.micActive && !state.demoActive) {
+        showBanner('Enable Mic first (or click "Test with Demo Whistle") so TradFollow can hear your 4-beat lead-in and interpret your beat.');
+      }
+      state.teachPhase = 'waiting';
+      state.teachLeadInBeat = 0;
+      state.teachLeadInOnsets = [];
+      state.teachAllOnsets = [];
+      state.teachEvents = [];
+      state.teachBeatMs = 60000 / state.bpm;
+
       $('teach-dot').classList.remove('hidden');
       $('teach-dot').classList.add('pulse-dot');
-      $('teach-label').textContent = 'Recording Tune... (Click Stop when done)';
+      $('teach-label').textContent = 'Teaching... (Click Stop when done)';
       state.bars.forEach(b => { b.pcCounts = {}; b.taught = false; });
+
+      state.teachTickTimer = setInterval(tickTeachWatcher, 30);
+      updateLeadInUI();
       renderBarGrids();
+      return; // Wait for the 4-beat lead-in before starting the bar scheduler
     }
 
-    if (state.rhythm === 'air' && !teaching && (state.micActive || state.demoActive)) {
+    if (state.rhythm === 'air' && (state.micActive || state.demoActive)) {
       // Pure rubato: wait for live melody phrase arrivals, give an initial welcoming chord
       const initChord = state.activeTab === 'follow' ? state.bars[0].chord : state.freeJamChord;
       strumChord(initChord, 'arp', ac.currentTime + 0.05, 0.72);
@@ -1120,21 +1400,38 @@
   }
 
   function stopPlayback() {
+    const wasTeachingRecording = state.isTeaching && state.teachPhase === 'recording' && state.teachEvents.length >= 3;
+
     state.isPlaying = false;
     state.isTeaching = false;
+    state.teachPhase = 'idle';
+
     if (state.schedulerTimer) {
       clearInterval(state.schedulerTimer);
       state.schedulerTimer = null;
     }
+    if (state.teachTickTimer) {
+      clearInterval(state.teachTickTimer);
+      state.teachTickTimer = null;
+    }
+
     $('teach-dot').classList.add('hidden');
     $('teach-dot').classList.remove('pulse-dot');
     $('teach-label').textContent = 'Teach Tune (Play Once)';
-    $('follow-confidence').textContent = 'Follower: Stopped';
-    renderBarGrids();
+    updateLeadInUI();
+
+    if (wasTeachingRecording) {
+      finalizeTaughtTune();
+    } else {
+      $('follow-confidence').textContent = 'Follower: Stopped';
+      renderBarGrids();
+    }
   }
 
   function runScheduler() {
     if (!state.isPlaying || !state.audioCtx) return;
+    if (state.isTeaching && state.teachPhase !== 'recording') return;
+
     const ac = state.audioCtx;
     const spec = RHYTHM_PATTERNS[state.rhythm] || RHYTHM_PATTERNS.reel;
 
@@ -1143,8 +1440,8 @@
       const action = spec.pattern[step];
 
       if (state.isTeaching) {
-        // Soft wooden click pulse while teaching so bars stay aligned
-        if (step === 0 || step === Math.floor(spec.stepsPerBar / 2)) {
+        // Silent by default during teaching; only click if user explicitly enabled Teach Click
+        if ($('opt-teach-click')?.checked && (step === 0 || step === Math.floor(spec.stepsPerBar / 2))) {
           playClick(state.nextStepTime, step === 0);
         }
       } else if (action) {
@@ -1168,7 +1465,15 @@
 
       if (state.currentSubBeat >= spec.stepsPerBar) {
         state.currentSubBeat = 0;
-        if (state.activeTab === 'follow' && !state.isTeaching && (state.micActive || state.demoActive)) {
+        if (state.isTeaching) {
+          if (state.currentBar >= 15) {
+            // Finished all 16 bars cleanly — stop and lock in the taught tune
+            stopPlayback();
+            return;
+          }
+          state.currentBar++;
+          updateLeadInUI();
+        } else if (state.activeTab === 'follow' && (state.micActive || state.demoActive)) {
           state.currentBar = evaluateScoreFollower();
         } else {
           state.currentBar = (state.currentBar + 1) % 16;
