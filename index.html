@@ -221,6 +221,10 @@
             <button id="btn-play-follow" class="px-3.5 py-1.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 text-xs font-medium">
               Start Live Follow
             </button>
+            <select id="sel-start-mode" class="px-2 py-1.5 rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-xs" title="How accompaniment starts when you click Start Live Follow">
+              <option value="countin" selected>4-Beat Count-In</option>
+              <option value="listen">Listen &amp; Join (Find My Place)</option>
+            </select>
             <button id="btn-stop" class="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-medium">
               Stop
             </button>
@@ -583,6 +587,13 @@
     teachAllOnsets: [],
     teachTickTimer: null,
 
+    // Play Mode Start (4-beat count-in OR listen & join anywhere in tune)
+    playPhase: 'idle', // 'idle' | 'countin' | 'listening' | 'playing'
+    countInBeat: 0,
+    countInTimer: null,
+    listenJoinNotes: [],
+    listenJoinOnsets: [],
+
     // Guitar & MIDI
     guitarVolume: 0.75,
     guitarTone: 0.60,
@@ -940,6 +951,10 @@
       handleTeachOnset(midi, nowMs);
       return;
     }
+    if (state.isPlaying && state.playPhase === 'listening') {
+      handleListenJoinInput(midi, nowMs, false);
+      return;
+    }
     updateLiveTempoFromOnset(nowMs);
   }
 
@@ -977,6 +992,15 @@
       return;
     }
 
+    if (state.isPlaying && state.playPhase === 'listening') {
+      handleListenJoinInput(midi, nowMs, true);
+      return;
+    }
+
+    if (state.isPlaying && state.playPhase === 'countin') {
+      return; // Wait for 4-beat count-in to finish before advancing rubato/freejam
+    }
+
     updateLiveTempoFromOnset(nowMs);
 
     // If Playing in Slow Air (Rubato) mode: trigger guitar on phrase landings
@@ -991,6 +1015,71 @@
     // If Playing in Free Jam (rhythmic): update target chord from recent melody
     if (state.isPlaying && state.activeTab === 'freejam' && state.rhythm !== 'air') {
       maybeUpdateFreeJamChord(nowMs, false);
+    }
+  }
+
+  // Listen & Join: silently listen to the player start anywhere in the tune, lock onto their bar & tempo, and join in!
+  function handleListenJoinInput(midi, nowMs, isPitchOnset) {
+    const last = state.listenJoinOnsets[state.listenJoinOnsets.length - 1] || 0;
+    if (nowMs - last >= 105) {
+      state.listenJoinOnsets.push(nowMs);
+    }
+    if (isPitchOnset && midi != null) {
+      const pc = ((midi % 12) + 12) % 12;
+      state.listenJoinNotes.push({ pc, midi, time: nowMs });
+    }
+
+    updateLeadInUI();
+
+    const firstTime = state.listenJoinOnsets[0] || nowMs;
+    const elapsed = nowMs - firstTime;
+    const enoughNotes = state.listenJoinNotes.length >= 4 || (state.listenJoinNotes.length >= 3 && elapsed >= 1050);
+    if (!enoughNotes) return;
+
+    // Interpret live tempo from the opening notes if adaptive tempo is on
+    if ($('opt-follow-tempo').checked && state.listenJoinOnsets.length >= 4 && state.rhythm !== 'air') {
+      const estBeatMs = estimateBeatMsFromOnsets(state.listenJoinOnsets);
+      const estBpm = Math.max(50, Math.min(165, Math.round(60000 / estBeatMs)));
+      state.liveBpm = estBpm;
+      $('live-bpm').textContent = estBpm;
+    }
+
+    // Search all 16 bars for the best melodic match!
+    const hasAnyTaught = state.bars.some(b => b.taught);
+    let bestBar = 0;
+    let bestScore = -1;
+    if (hasAnyTaught) {
+      for (let i = 0; i < 16; i++) {
+        if (!state.bars[i].taught) continue;
+        // Slight natural bias toward starting at Bar 1 (Part A) or Bar 9 (Part B) on ties
+        const sectionBias = (i === 0 ? 0.14 : (i === 8 ? 0.08 : 0));
+        const s = barMatchScore(i, state.listenJoinNotes) + sectionBias;
+        if (s > bestScore) {
+          bestScore = s;
+          bestBar = i;
+        }
+      }
+    }
+
+    // If the player has already played roughly a full bar, join on the next bar; otherwise join on the matched bar
+    const spec = RHYTHM_PATTERNS[state.rhythm] || RHYTHM_PATTERNS.reel;
+    const barMs = (60000 / state.liveBpm) * (spec.stepsPerBar / spec.subDivPerBeat);
+    const joinBar = (elapsed >= barMs * 0.72) ? ((bestBar + 1) % 16) : bestBar;
+
+    const ac = ensureAudio();
+    state.playPhase = 'playing';
+    state.currentBar = joinBar;
+    state.currentSubBeat = 0;
+    state.nextStepTime = ac.currentTime + 0.03;
+
+    $('follow-confidence').textContent = `Locked in at Bar ${joinBar + 1} (${Math.round(state.liveBpm)} BPM)!`;
+    updateLeadInUI();
+    renderBarGrids();
+
+    if (state.rhythm === 'air') {
+      strumChord(state.bars[joinBar].chord, 'arp', ac.currentTime + 0.03, getLiveDynamic());
+    } else if (!state.schedulerTimer) {
+      state.schedulerTimer = setInterval(runScheduler, 25);
     }
   }
 
@@ -1024,13 +1113,45 @@
 
   function updateLeadInUI() {
     const banner = $('teach-leadin-banner');
-    if (!state.isTeaching) {
+    const showForTeach = state.isTeaching;
+    const showForPlay = state.isPlaying && !state.isTeaching && (state.playPhase === 'countin' || state.playPhase === 'listening');
+
+    if (!showForTeach && !showForPlay) {
       banner.classList.add('hidden');
       return;
     }
     banner.classList.remove('hidden');
 
     const dots = document.querySelectorAll('.leadin-dot');
+
+    if (showForPlay) {
+      if (state.playPhase === 'countin') {
+        dots.forEach((dot) => {
+          const n = Number(dot.dataset.beat);
+          const active = n <= state.countInBeat;
+          dot.style.background = active ? 'var(--primary)' : 'var(--card)';
+          dot.style.color = active ? 'var(--primary-foreground)' : 'var(--muted-foreground)';
+          dot.style.borderColor = active ? 'var(--primary)' : 'var(--border)';
+        });
+        $('teach-detected-bpm').textContent = `BPM: ${Math.round(state.liveBpm)}`;
+        $('teach-phase-title').textContent = `4-Beat Count-In: Beat ${Math.max(1, state.countInBeat)} of 4 — get ready!`;
+        $('teach-phase-sub').textContent = 'Bar 1 begins together right after Beat 4.';
+      } else if (state.playPhase === 'listening') {
+        const heard = Math.min(4, state.listenJoinNotes.length);
+        dots.forEach((dot) => {
+          const n = Number(dot.dataset.beat);
+          const active = n <= heard;
+          dot.style.background = active ? 'var(--primary)' : 'var(--card)';
+          dot.style.color = active ? 'var(--primary-foreground)' : 'var(--muted-foreground)';
+          dot.style.borderColor = active ? 'var(--primary)' : 'var(--border)';
+        });
+        $('teach-detected-bpm').textContent = `Notes: ${state.listenJoinNotes.length}/4`;
+        $('teach-phase-title').textContent = 'Listening for your tune — start playing anywhere!';
+        $('teach-phase-sub').textContent = 'Play from Part A, Part B, or anywhere in the tune — the guitar will find your bar & tempo and join right in.';
+      }
+      return;
+    }
+
     dots.forEach((dot) => {
       const n = Number(dot.dataset.beat);
       const active = (state.teachPhase === 'leadin' && n <= state.teachLeadInBeat) || state.teachPhase === 'recording';
@@ -1354,7 +1475,7 @@
     }
   };
 
-  function startPlayback(teaching = false) {
+  function startPlayback(teaching = false, skipStartIntro = false) {
     const ac = ensureAudio();
     stopPlayback();
 
@@ -1387,10 +1508,43 @@
       return; // Wait for the 4-beat lead-in before starting the bar scheduler
     }
 
+    // Play Mode in Teach & Follow tab: honor 4-Beat Count-In OR Listen & Join
+    const startMode = $('sel-start-mode')?.value || 'countin';
+    if (state.activeTab === 'follow' && !skipStartIntro) {
+      if (startMode === 'listen') {
+        if (!state.micActive && !state.demoActive) {
+          showBanner('Enable Mic (or click "Test with Demo Whistle") — Listen & Join is waiting to hear your tune.');
+        }
+        state.playPhase = 'listening';
+        state.currentBar = -1;
+        state.listenJoinNotes = [];
+        state.listenJoinOnsets = [];
+        $('follow-confidence').textContent = 'Follower: Listening for your place in the tune...';
+        updateLeadInUI();
+        renderBarGrids();
+        return;
+      }
+
+      if (startMode === 'countin') {
+        startFourBeatCountIn();
+        return;
+      }
+    }
+
+    beginActiveAccompaniment();
+  }
+
+  function beginActiveAccompaniment() {
+    const ac = ensureAudio();
+    state.playPhase = 'playing';
+    state.currentBar = 0;
+    state.currentSubBeat = 0;
+    state.nextStepTime = ac.currentTime + 0.03;
+    updateLeadInUI();
+
     if (state.rhythm === 'air' && (state.micActive || state.demoActive)) {
-      // Pure rubato: wait for live melody phrase arrivals, give an initial welcoming chord
       const initChord = state.activeTab === 'follow' ? state.bars[0].chord : state.freeJamChord;
-      strumChord(initChord, 'arp', ac.currentTime + 0.05, 0.72);
+      strumChord(initChord, 'arp', ac.currentTime + 0.03, 0.72);
       renderBarGrids();
       return;
     }
@@ -1399,12 +1553,65 @@
     renderBarGrids();
   }
 
+  function startFourBeatCountIn() {
+    const ac = ensureAudio();
+    state.playPhase = 'countin';
+    state.currentBar = -1;
+    state.countInBeat = 0;
+    const beatSec = 60 / Math.max(45, Math.min(175, state.liveBpm));
+    const t0 = ac.currentTime + 0.06;
+
+    // Schedule 4 warm acoustic wood/guitar-body count-in taps
+    for (let i = 0; i < 4; i++) {
+      playCountInTap(t0 + i * beatSec, i === 0);
+    }
+
+    let beat = 1;
+    state.countInBeat = 1;
+    updateLeadInUI();
+    renderBarGrids();
+
+    state.countInTimer = setInterval(() => {
+      if (!state.isPlaying || state.playPhase !== 'countin') {
+        clearInterval(state.countInTimer);
+        state.countInTimer = null;
+        return;
+      }
+      beat++;
+      if (beat <= 4) {
+        state.countInBeat = beat;
+        updateLeadInUI();
+      } else {
+        clearInterval(state.countInTimer);
+        state.countInTimer = null;
+        beginActiveAccompaniment();
+      }
+    }, Math.round(beatSec * 1000));
+  }
+
+  // Warm muted acoustic guitar-body knock for 4-beat count-in
+  function playCountInTap(time, accent) {
+    const ac = ensureAudio();
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(accent ? 520 : 380, time);
+    osc.frequency.exponentialRampToValueAtTime(accent ? 190 : 140, time + 0.045);
+    g.gain.setValueAtTime(accent ? 0.22 : 0.14, time);
+    g.gain.exponentialRampToValueAtTime(0.001, time + 0.055);
+    osc.connect(g);
+    g.connect(ac.destination);
+    osc.start(time);
+    osc.stop(time + 0.06);
+  }
+
   function stopPlayback() {
     const wasTeachingRecording = state.isTeaching && state.teachPhase === 'recording' && state.teachEvents.length >= 3;
 
     state.isPlaying = false;
     state.isTeaching = false;
     state.teachPhase = 'idle';
+    state.playPhase = 'idle';
 
     if (state.schedulerTimer) {
       clearInterval(state.schedulerTimer);
@@ -1413,6 +1620,10 @@
     if (state.teachTickTimer) {
       clearInterval(state.teachTickTimer);
       state.teachTickTimer = null;
+    }
+    if (state.countInTimer) {
+      clearInterval(state.countInTimer);
+      state.countInTimer = null;
     }
 
     $('teach-dot').classList.add('hidden');
@@ -1431,6 +1642,7 @@
   function runScheduler() {
     if (!state.isPlaying || !state.audioCtx) return;
     if (state.isTeaching && state.teachPhase !== 'recording') return;
+    if (!state.isTeaching && state.playPhase !== 'playing' && state.activeTab === 'follow') return;
 
     const ac = state.audioCtx;
     const spec = RHYTHM_PATTERNS[state.rhythm] || RHYTHM_PATTERNS.reel;
@@ -1519,6 +1731,10 @@
 
     function playNextDemoNote() {
       if (!state.demoActive) return;
+      if (state.isPlaying && !state.isTeaching && state.playPhase === 'countin') {
+        state.demoTimer = setTimeout(playNextDemoNote, 40);
+        return;
+      }
       const presetKey = $('sel-preset').value;
       const preset = PRESETS[presetKey] || PRESETS.kesh;
       const barNotes = (preset.melody && preset.melody[demoBar]?.length)
