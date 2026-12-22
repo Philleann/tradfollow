@@ -1,0 +1,1672 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TradFollow — Live Celtic DADGAD Guitar Companion</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .tab-btn[data-active="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .bar-cell[data-active="true"] {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 30%, transparent);
+    }
+    .bar-cell[data-taught="true"] {
+      background: color-mix(in srgb, var(--primary) 8%, var(--card));
+    }
+    .pulse-dot {
+      animation: pulseDot 1.4s ease-in-out infinite;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+  </style>
+  <script>
+    // If opened standalone in a regular browser (outside the preview host), provide a clean studio theme
+    (function () {
+      const cs = getComputedStyle(document.documentElement);
+      if (!cs.getPropertyValue('--background').trim()) {
+        const s = document.createElement('style');
+        s.textContent = `
+          html {
+            --background: #0f1412;
+            --card: #161d1a;
+            --border: #26332d;
+            --foreground: #edf3ef;
+            --muted-foreground: #96aba0;
+            --primary: #22c55e;
+            --primary-foreground: #052e16;
+            --secondary: #1e2a24;
+            --secondary-foreground: #d1e3d8;
+            --error: #ef4444;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+          }
+        `;
+        document.head.appendChild(s);
+      }
+    })();
+  </script>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased min-h-screen">
+  <div class="max-w-5xl mx-auto px-3 sm:px-5 py-4 space-y-4">
+
+    <!-- Header -->
+    <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-lg font-semibold tracking-tight">TradFollow</h1>
+          <span class="text-xs px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] font-medium">DADGAD Live Companion</span>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)] mt-0.5">
+          Real-time Celtic guitar accompaniment for Low Whistle, Uilleann Pipes &amp; Accordion — with Web MIDI out for Reason
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="btn-mic" class="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition flex items-center gap-1.5">
+          <span id="mic-dot" class="w-2 h-2 rounded-full bg-current opacity-60"></span>
+          <span id="mic-label">Enable Mic</span>
+        </button>
+        <button id="btn-demo" class="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)] transition">
+          Test with Demo Whistle
+        </button>
+      </div>
+    </header>
+
+    <!-- Status / Mic Alert Banner -->
+    <div id="status-banner" class="hidden rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs text-[var(--muted-foreground)] flex items-center justify-between gap-2">
+      <span id="status-text"></span>
+      <button id="status-close" class="text-xs underline text-[var(--foreground)]">Dismiss</button>
+    </div>
+
+    <!-- Top Row: Live Listener + Instrument Profile -->
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
+      <!-- Live Audio / Pitch Visualizer -->
+      <section class="md:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Live Input Monitor</span>
+            <span id="input-source-badge" class="text-xs px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">Idle</span>
+          </div>
+          <div class="flex items-center gap-3 text-xs font-mono tabular-nums">
+            <span>Note: <strong id="live-note" class="text-[var(--primary)]">--</strong></span>
+            <span>Freq: <strong id="live-freq">-- Hz</strong></span>
+            <span>BPM: <strong id="live-bpm">108</strong></span>
+          </div>
+        </div>
+
+        <canvas id="pitch-canvas" class="w-full h-28 rounded-lg border border-[var(--border)] bg-[var(--background)]"></canvas>
+
+        <!-- Input level + Current Guitar Chord -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs text-[var(--muted-foreground)]">
+              <span>Input Level (Dynamics)</span>
+              <span id="live-db" class="font-mono tabular-nums">-∞ dB</span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-[var(--secondary)] overflow-hidden">
+              <div id="level-bar" class="h-full bg-[var(--primary)] transition-all duration-75" style="width: 0%"></div>
+            </div>
+          </div>
+          <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+            <span class="text-xs text-[var(--muted-foreground)]">Guitar Playing</span>
+            <span id="active-chord-badge" class="text-base font-bold font-mono text-[var(--primary)]">--</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Instrument & DSP Profile -->
+      <section class="md:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-3">
+        <div class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Your Instrument &amp; Listening DSP</div>
+
+        <div class="grid grid-cols-3 gap-1.5">
+          <button data-inst="whistle" class="inst-btn tab-btn px-2 py-1.5 rounded-md border border-[var(--border)] text-xs font-medium text-center transition" data-active="true">Low Whistle</button>
+          <button data-inst="pipes" class="inst-btn tab-btn px-2 py-1.5 rounded-md border border-[var(--border)] text-xs font-medium text-center transition" data-active="false">Uilleann Pipes</button>
+          <button data-inst="accordion" class="inst-btn tab-btn px-2 py-1.5 rounded-md border border-[var(--border)] text-xs font-medium text-center transition" data-active="false">Accordion</button>
+        </div>
+
+        <div class="space-y-2 text-xs">
+          <label class="flex items-center justify-between gap-2">
+            <span class="text-[var(--muted-foreground)]">Drone Notch Filter (D2/D3/D4)</span>
+            <input id="opt-drone-notch" type="checkbox" class="accent-[var(--primary)]" />
+          </label>
+          <label class="flex items-center justify-between gap-2">
+            <span class="text-[var(--muted-foreground)]">Ignore Fast Cuts / Ornaments</span>
+            <input id="opt-ornament-filter" type="checkbox" checked class="accent-[var(--primary)]" />
+          </label>
+          <label class="flex items-center justify-between gap-2">
+            <span class="text-[var(--muted-foreground)]">Follow My Dynamics (Volume)</span>
+            <input id="opt-follow-dynamics" type="checkbox" checked class="accent-[var(--primary)]" />
+          </label>
+          <label class="flex items-center justify-between gap-2">
+            <span class="text-[var(--muted-foreground)]">Adaptive Tempo Tracking</span>
+            <input id="opt-follow-tempo" type="checkbox" checked class="accent-[var(--primary)]" />
+          </label>
+        </div>
+
+        <div class="pt-1 border-t border-[var(--border)] space-y-1.5">
+          <div class="flex justify-between text-xs">
+            <span class="text-[var(--muted-foreground)]">Mic Gate Threshold</span>
+            <span id="gate-val" class="font-mono tabular-nums">1.8%</span>
+          </div>
+          <input id="slider-gate" type="range" min="5" max="120" value="18" class="w-full accent-[var(--primary)]" />
+        </div>
+      </section>
+    </div>
+
+    <!-- Main Mode Switcher & Tune Settings -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
+        <!-- Mode Tabs -->
+        <div class="flex items-center gap-1.5">
+          <button id="tab-follow" class="tab-btn px-3 py-1.5 rounded-md border border-[var(--border)] text-xs font-medium transition" data-active="true">
+            Teach &amp; Follow Tune
+          </button>
+          <button id="tab-freejam" class="tab-btn px-3 py-1.5 rounded-md border border-[var(--border)] text-xs font-medium transition" data-active="false">
+            Free Jam (Reactive)
+          </button>
+        </div>
+
+        <!-- Tune Form / Key / Tempo Controls -->
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <label class="flex items-center gap-1.5">
+            <span class="text-[var(--muted-foreground)]">Rhythm</span>
+            <select id="sel-rhythm" class="px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-xs">
+              <option value="reel">Reel (4/4)</option>
+              <option value="jig" selected>Jig (6/8)</option>
+              <option value="slipjig">Slip Jig (9/8)</option>
+              <option value="hornpipe">Hornpipe (4/4 Swung)</option>
+              <option value="air">Slow Air (Rubato)</option>
+            </select>
+          </label>
+
+          <label class="flex items-center gap-1.5">
+            <span class="text-[var(--muted-foreground)]">Key / Mode</span>
+            <select id="sel-mode" class="px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-xs">
+              <option value="G_maj" selected>G Major</option>
+              <option value="D_maj">D Major</option>
+              <option value="E_dor">E Dorian</option>
+              <option value="A_dor">A Dorian</option>
+              <option value="A_mix">A Mixolydian</option>
+              <option value="B_min">B Minor</option>
+              <option value="D_dor">D Dorian</option>
+            </select>
+          </label>
+
+          <label class="flex items-center gap-1.5">
+            <span class="text-[var(--muted-foreground)]">Base BPM</span>
+            <input id="input-bpm" type="number" min="45" max="165" value="108" class="w-16 px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] font-mono tabular-nums text-xs" />
+          </label>
+
+          <button id="btn-tap" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-medium">
+            Tap Tempo
+          </button>
+        </div>
+      </div>
+
+      <!-- PANEL A: Teach & Follow -->
+      <div id="panel-follow" class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="btn-teach" class="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-medium flex items-center gap-1.5">
+              <span id="teach-dot" class="w-2 h-2 rounded-full bg-[var(--error)] hidden"></span>
+              <span id="teach-label">Teach Tune (Play Once)</span>
+            </button>
+            <button id="btn-play-follow" class="px-3.5 py-1.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 text-xs font-medium">
+              Start Live Follow
+            </button>
+            <button id="btn-stop" class="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-medium">
+              Stop
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="text-[var(--muted-foreground)]">Load Trad Preset:</span>
+            <select id="sel-preset" class="px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-xs">
+              <option value="kesh">The Kesh Jig (G Maj, 6/8)</option>
+              <option value="cooleys">Cooley's Reel (E Dor, 4/4)</option>
+              <option value="drowsy">Drowsy Maggie (E Dor, 4/4)</option>
+              <option value="sheebeg">Sheebeg &amp; Sheemore (D Maj, Air)</option>
+              <option value="blank">Blank 16-Bar Sheet (Teach Fresh)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Bar Grid: Part A (8 bars) & Part B (8 bars) -->
+        <div class="space-y-2.5">
+          <div>
+            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] mb-1.5">
+              <span class="font-semibold">Part A (Bars 1–8) — click any bar to change its DADGAD chord</span>
+              <span id="follow-confidence" class="font-mono tabular-nums">Follower: Ready</span>
+            </div>
+            <div id="grid-part-a" class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5"></div>
+          </div>
+
+          <div>
+            <div class="text-xs font-semibold text-[var(--muted-foreground)] mb-1.5">Part B (Bars 9–16)</div>
+            <div id="grid-part-b" class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5"></div>
+          </div>
+        </div>
+
+        <!-- Chord Picker Drawer (shown when a bar is clicked) -->
+        <div id="chord-editor" class="hidden p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span id="editor-bar-label" class="font-semibold mr-1">Bar 1:</span>
+            <div id="chord-picker-buttons" class="flex flex-wrap gap-1"></div>
+          </div>
+          <button id="editor-close" class="text-xs underline text-[var(--muted-foreground)]">Done</button>
+        </div>
+      </div>
+
+      <!-- PANEL B: Free Jam -->
+      <div id="panel-freejam" class="hidden space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <button id="btn-freejam-start" class="px-3.5 py-1.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 text-xs font-medium">
+              Start Free Jam Backing
+            </button>
+            <button id="btn-freejam-stop" class="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-medium">
+              Stop
+            </button>
+          </div>
+          <label class="flex items-center gap-2 text-xs">
+            <span class="text-[var(--muted-foreground)]">Chord Activity</span>
+            <input id="slider-activity" type="range" min="1" max="3" value="2" class="w-24 accent-[var(--primary)]" />
+            <span id="activity-label" class="font-mono w-16">Balanced</span>
+          </label>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)]">
+          Just play any tune in the selected key/mode. TradFollow listens to your strong-beat melody notes and shifts DADGAD chords automatically in real time — no chart needed.
+        </p>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <span class="text-[var(--muted-foreground)]">Recent detected notes:</span>
+          <div id="freejam-history" class="flex flex-wrap gap-1 font-mono"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Row: DADGAD Guitar Tone + Reason DAW MIDI Bridge -->
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
+      <!-- DADGAD Guitar Controls -->
+      <section class="md:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-3">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">DADGAD Guitar Engine</span>
+          <span class="text-xs font-mono text-[var(--muted-foreground)]">D-A-D-G-A-D</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <label class="space-y-1">
+            <div class="flex justify-between">
+              <span class="text-[var(--muted-foreground)]">Guitar Volume</span>
+              <span id="vol-val" class="font-mono tabular-nums">75%</span>
+            </div>
+            <input id="slider-vol" type="range" min="0" max="100" value="75" class="w-full accent-[var(--primary)]" />
+          </label>
+
+          <label class="space-y-1">
+            <div class="flex justify-between">
+              <span class="text-[var(--muted-foreground)]">Tone / Warmth</span>
+              <span id="tone-val" class="font-mono tabular-nums">60%</span>
+            </div>
+            <input id="slider-tone" type="range" min="15" max="100" value="60" class="w-full accent-[var(--primary)]" />
+          </label>
+
+          <label class="space-y-1">
+            <div class="flex justify-between">
+              <span class="text-[var(--muted-foreground)]">Demo Speed</span>
+              <span id="demo-speed-val" class="font-mono tabular-nums">1.00x</span>
+            </div>
+            <input id="slider-demo-speed" type="range" min="70" max="135" value="100" class="w-full accent-[var(--primary)]" />
+          </label>
+        </div>
+
+        <!-- Quick Audition Chords -->
+        <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--border)]">
+          <span class="text-xs text-[var(--muted-foreground)] mr-1">Audition DADGAD:</span>
+          <button data-audition="D5" class="audition-btn px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-mono">D5</button>
+          <button data-audition="G" class="audition-btn px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-mono">G</button>
+          <button data-audition="Asus" class="audition-btn px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-mono">Asus</button>
+          <button data-audition="Em7" class="audition-btn px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-mono">Em7</button>
+          <button data-audition="Bm7" class="audition-btn px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-mono">Bm7</button>
+          <button data-audition="Cadd9" class="audition-btn px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-mono">Cadd9</button>
+          <button data-audition="Am7" class="audition-btn px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-mono">Am7</button>
+        </div>
+      </section>
+
+      <!-- Reason DAW MIDI Bridge -->
+      <section class="md:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Reason DAW Bridge (MIDI)</span>
+          <span id="midi-status" class="text-xs px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">Not Connected</span>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button id="btn-midi-connect" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-medium">
+            Connect Web MIDI
+          </button>
+          <select id="sel-midi-out" class="flex-1 min-w-0 px-2 py-1.5 rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] text-xs" disabled>
+            <option value="">No MIDI Output</option>
+          </select>
+        </div>
+
+        <div class="flex items-center justify-between text-xs pt-0.5">
+          <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+            <input id="opt-mute-local" type="checkbox" class="accent-[var(--primary)]" />
+            <span>Mute Browser Guitar (MIDI Only)</span>
+          </label>
+          <button id="btn-export-midi" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)] text-xs font-medium">
+            Export .mid
+          </button>
+        </div>
+
+        <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+          Route via <strong>IAC Driver</strong> (macOS) or <strong>loopMIDI</strong> (Windows) into Reason to drive Acoustic Guitar / NN-XT live while recording your mic.
+        </p>
+      </section>
+    </div>
+
+    <!-- Practical Tip Footer -->
+    <footer class="text-xs text-[var(--muted-foreground)] flex flex-wrap items-center justify-between gap-2 pt-1">
+      <span>Tip: Use headphones when playing into a mic so the guitar audio doesn't bleed back into the pitch tracker.</span>
+      <span id="audio-state-label" class="font-mono">Audio Engine: Standby</span>
+    </footer>
+  </div>
+
+<script>
+(() => {
+  // =========================================================================
+  // 1. MUSIC THEORY: DADGAD VOICINGS, MODES & PRESETS
+  // =========================================================================
+  const NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+
+  // Authentic DADGAD voicings (MIDI note numbers, low D2=38 to high D4=62+)
+  const DADGAD_CHORDS = {
+    'D5':    { notes: [38, 45, 50, 57, 62], bass: 38, pcs: [2, 9] },
+    'Dmaj':  { notes: [38, 45, 54, 57, 62], bass: 38, pcs: [2, 6, 9] },
+    'G':     { notes: [43, 50, 55, 59, 62], bass: 43, pcs: [7, 11, 2] },
+    'G5':    { notes: [43, 50, 55, 57, 62], bass: 43, pcs: [7, 2, 9] },
+    'Asus':  { notes: [45, 52, 55, 57, 62], bass: 45, pcs: [9, 4, 2, 7] },
+    'A':     { notes: [45, 52, 57, 61, 64], bass: 45, pcs: [9, 1, 4] },
+    'Am7':   { notes: [45, 52, 55, 60, 64], bass: 45, pcs: [9, 0, 4, 7] },
+    'Em7':   { notes: [40, 47, 52, 55, 62], bass: 40, pcs: [4, 7, 11, 2] },
+    'Bm7':   { notes: [47, 54, 57, 62, 66], bass: 47, pcs: [11, 2, 6, 9] },
+    'Cadd9': { notes: [48, 55, 60, 62, 64], bass: 48, pcs: [0, 4, 7, 2] },
+    'F#m7':  { notes: [42, 49, 54, 57, 61], bass: 42, pcs: [6, 9, 1, 4] },
+    'Dm':    { notes: [38, 45, 50, 53, 57], bass: 38, pcs: [2, 5, 9] },
+    'F':     { notes: [41, 48, 53, 57, 60], bass: 41, pcs: [5, 9, 0] },
+  };
+
+  // Diatonic / modal chord palettes for automatic harmonization
+  const MODE_PALETTES = {
+    'G_maj': ['G', 'Cadd9', 'D5', 'Em7', 'Am7', 'Bm7'],
+    'D_maj': ['D5', 'G', 'Asus', 'Bm7', 'Em7', 'A'],
+    'E_dor': ['Em7', 'D5', 'G', 'Asus', 'Bm7', 'Cadd9'],
+    'A_dor': ['Am7', 'G', 'D5', 'Em7', 'Cadd9', 'Asus'],
+    'A_mix': ['Asus', 'G', 'D5', 'A', 'Em7', 'Bm7'],
+    'B_min': ['Bm7', 'A', 'G', 'D5', 'Em7', 'F#m7'],
+    'D_dor': ['Dm', 'Cadd9', 'G', 'Am7', 'F', 'D5'],
+  };
+
+  // Trad Tune Presets with melody pitch-class fingerprints per bar (for instant demo & following)
+  const PRESETS = {
+    kesh: {
+      name: 'The Kesh Jig',
+      rhythm: 'jig',
+      mode: 'G_maj',
+      bpm: 112,
+      chords: [
+        'G', 'G', 'D5', 'D5', 'G', 'Cadd9', 'D5', 'G',
+        'G', 'Em7', 'Am7', 'D5', 'G', 'Cadd9', 'D5', 'G'
+      ],
+      // Simplified iconic melody notes per bar (MIDI) for demo whistle + score matching
+      melody: [
+        [67, 67, 67, 71, 69, 67], [71, 74, 74, 71, 69, 67],
+        [69, 69, 69, 71, 69, 67], [69, 71, 74, 74, 71, 69],
+        [67, 67, 67, 71, 69, 67], [72, 74, 76, 74, 72, 71],
+        [69, 71, 69, 67, 66, 62], [67, 69, 67, 67, 67, 67],
+        [71, 74, 74, 71, 74, 74], [76, 74, 71, 76, 74, 71],
+        [72, 74, 72, 69, 72, 71], [69, 71, 74, 74, 71, 69],
+        [71, 74, 74, 71, 74, 74], [76, 74, 72, 71, 69, 67],
+        [69, 71, 69, 67, 66, 62], [67, 69, 67, 67, 67, 67]
+      ]
+    },
+    cooleys: {
+      name: "Cooley's Reel",
+      rhythm: 'reel',
+      mode: 'E_dor',
+      bpm: 108,
+      chords: [
+        'Em7', 'Em7', 'D5', 'D5', 'Em7', 'G', 'D5', 'Em7',
+        'Em7', 'Em7', 'D5', 'Bm7', 'Em7', 'G', 'D5', 'Em7'
+      ],
+      melody: [
+        [64, 67, 64, 62, 64, 67, 69, 71], [64, 67, 71, 69, 67, 64, 62, 64],
+        [62, 66, 69, 66, 62, 66, 69, 66], [62, 66, 69, 71, 69, 66, 62, 64],
+        [64, 67, 64, 62, 64, 67, 69, 71], [71, 74, 71, 69, 67, 64, 67, 71],
+        [69, 66, 62, 66, 69, 66, 64, 62], [64, 64, 64, 64, 64, 67, 69, 71],
+        [76, 76, 74, 71, 76, 76, 74, 71], [76, 74, 71, 69, 67, 64, 67, 71],
+        [74, 74, 71, 69, 74, 74, 71, 69], [71, 74, 71, 69, 66, 62, 66, 69],
+        [76, 76, 74, 71, 76, 76, 74, 71], [71, 74, 71, 69, 67, 64, 67, 71],
+        [69, 66, 62, 66, 69, 66, 64, 62], [64, 64, 64, 64, 64, 64, 64, 64]
+      ]
+    },
+    drowsy: {
+      name: 'Drowsy Maggie',
+      rhythm: 'reel',
+      mode: 'E_dor',
+      bpm: 112,
+      chords: [
+        'Em7', 'D5', 'Em7', 'D5', 'Em7', 'D5', 'Em7', 'D5',
+        'D5', 'G', 'D5', 'Asus', 'D5', 'G', 'Asus', 'Em7'
+      ],
+      melody: [
+        [64, 67, 71, 64, 64, 67, 71, 64], [62, 66, 69, 62, 62, 66, 69, 62],
+        [64, 67, 71, 64, 64, 67, 71, 64], [66, 69, 71, 69, 66, 62, 66, 69],
+        [64, 67, 71, 64, 64, 67, 71, 64], [62, 66, 69, 62, 62, 66, 69, 62],
+        [64, 67, 71, 69, 67, 66, 64, 62], [66, 69, 71, 69, 66, 62, 64, 66],
+        [74, 74, 69, 66, 74, 74, 69, 66], [71, 74, 71, 67, 71, 74, 71, 67],
+        [74, 74, 69, 66, 74, 74, 69, 66], [73, 76, 73, 69, 73, 76, 73, 69],
+        [74, 74, 69, 66, 74, 74, 69, 66], [71, 74, 71, 67, 71, 74, 71, 67],
+        [69, 71, 73, 74, 76, 74, 73, 71], [64, 67, 71, 69, 67, 64, 64, 64]
+      ]
+    },
+    sheebeg: {
+      name: 'Sheebeg & Sheemore',
+      rhythm: 'air',
+      mode: 'D_maj',
+      bpm: 74,
+      chords: [
+        'D5', 'G', 'D5', 'Asus', 'Bm7', 'G', 'Asus', 'D5',
+        'D5', 'G', 'Bm7', 'Asus', 'G', 'D5', 'Asus', 'D5'
+      ],
+      melody: [
+        [69, 66, 62], [67, 69, 71], [69, 66, 62], [64, 64, 69],
+        [71, 74, 71], [67, 69, 71], [69, 67, 64], [62, 62, 62],
+        [74, 74, 73], [71, 74, 71], [71, 69, 66], [64, 69, 69],
+        [67, 69, 71], [69, 66, 62], [64, 66, 64], [62, 62, 62]
+      ]
+    },
+    blank: {
+      name: 'Blank Sheet',
+      rhythm: 'reel',
+      mode: 'D_maj',
+      bpm: 108,
+      chords: Array(16).fill('D5'),
+      melody: Array(16).fill(null).map(() => [])
+    }
+  };
+
+  // =========================================================================
+  // 2. APPLICATION STATE
+  // =========================================================================
+  const state = {
+    audioCtx: null,
+    micStream: null,
+    micSource: null,
+    analyser: null,
+    droneNotches: [],
+    highpass: null,
+    micActive: false,
+
+    // Playback & Modes
+    activeTab: 'follow', // 'follow' | 'freejam'
+    instrument: 'whistle', // 'whistle' | 'pipes' | 'accordion'
+    rhythm: 'jig',
+    mode: 'G_maj',
+    bpm: 112,
+    liveBpm: 112,
+
+    isPlaying: false,
+    isTeaching: false,
+    demoActive: false,
+    demoSpeed: 1.0,
+
+    // Tune data (16 bars: 0-7 Part A, 8-15 Part B)
+    bars: [],
+    currentBar: 0,
+    currentSubBeat: 0,
+    editingBar: null,
+
+    // Live pitch / onset tracking
+    pitchHistory: [], // for canvas
+    stableNoteMidi: null,
+    stableNoteStart: 0,
+    candidateMidi: null,
+    candidateFrames: 0,
+    liveRms: 0,
+    smoothedRms: 0,
+    lastOnsetTime: 0,
+    onsetIntervals: [],
+    recentPCs: [], // pitch classes detected in recent window (for follower & freejam)
+    freeJamChord: 'G',
+    freeJamLastChange: 0,
+    lastAirTriggerBar: -1,
+
+    // Guitar & MIDI
+    guitarVolume: 0.75,
+    guitarTone: 0.60,
+    muteLocalGuitar: false,
+    midiAccess: null,
+    midiOutput: null,
+    recordedMidiEvents: [], // for .mid export
+
+    // Timers
+    schedulerTimer: null,
+    demoTimer: null,
+    nextStepTime: 0,
+    tapTimes: [],
+  };
+
+  // =========================================================================
+  // 3. DOM REFERENCES
+  // =========================================================================
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('pitch-canvas');
+  const ctx2d = canvas.getContext('2d');
+
+  // =========================================================================
+  // 4. WEB AUDIO ENGINE: DADGAD ACOUSTIC GUITAR SYNTH
+  // =========================================================================
+  function ensureAudio() {
+    if (!state.audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      state.audioCtx = new AC();
+      $('audio-state-label').textContent = `Audio Engine: ${state.audioCtx.sampleRate} Hz`;
+    }
+    if (state.audioCtx.state === 'suspended') {
+      state.audioCtx.resume();
+    }
+    return state.audioCtx;
+  }
+
+  function midiToFreq(m) {
+    return 440 * Math.pow(2, (m - 69) / 12);
+  }
+
+  function midiToName(m) {
+    if (m == null) return '--';
+    const pc = ((m % 12) + 12) % 12;
+    const oct = Math.floor(m / 12) - 1;
+    return NOTE_NAMES[pc] + oct;
+  }
+
+  // Warm plucked acoustic guitar string using harmonic triangle/saw blend + body resonance + pick transient
+  function pluckString(midi, time, velocity = 0.7, duration = 0.85) {
+    // Send Web MIDI if connected
+    if (state.midiOutput) {
+      const velByte = Math.max(1, Math.min(127, Math.round(velocity * 115)));
+      const nowMs = performance.now();
+      const delayMs = Math.max(0, (time - state.audioCtx.currentTime) * 1000);
+      try {
+        state.midiOutput.send([0x90, midi, velByte], nowMs + delayMs);
+        state.midiOutput.send([0x80, midi, 0], nowMs + delayMs + duration * 850);
+      } catch (_) {}
+    }
+
+    // Record for .mid export
+    state.recordedMidiEvents.push({
+      time: time,
+      midi,
+      velocity: Math.max(20, Math.min(120, Math.round(velocity * 110))),
+      duration: Math.min(duration, 1.2)
+    });
+    if (state.recordedMidiEvents.length > 2000) {
+      state.recordedMidiEvents.shift();
+    }
+
+    if (state.muteLocalGuitar || state.guitarVolume <= 0.01) return;
+
+    const ac = ensureAudio();
+    const freq = midiToFreq(midi);
+    const gainMaster = ac.createGain();
+    const filter = ac.createBiquadFilter();
+    const body = ac.createBiquadFilter();
+
+    // Primary string oscillators (blend of sawtooth & triangle for steel-string richness)
+    const osc1 = ac.createOscillator();
+    const osc2 = ac.createOscillator();
+    osc1.type = 'sawtooth';
+    osc2.type = 'triangle';
+    osc1.frequency.setValueAtTime(freq, time);
+    osc2.frequency.setValueAtTime(freq * 2, time); // 2nd harmonic shimmer
+
+    const g1 = ac.createGain();
+    const g2 = ac.createGain();
+    g1.gain.setValueAtTime(0.72, time);
+    g2.gain.setValueAtTime(0.22 * state.guitarTone, time);
+
+    // Pluck lowpass envelope (bright attack decaying to warm wood)
+    filter.type = 'lowpass';
+    const brightCutoff = 650 + state.guitarTone * 2800 * (0.5 + 0.5 * velocity);
+    filter.frequency.setValueAtTime(brightCutoff, time);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(240, freq * 1.9), time + duration * 0.75);
+    filter.Q.value = 1.2;
+
+    // Acoustic body resonance peaking around 210 Hz
+    body.type = 'peaking';
+    body.frequency.value = 210;
+    body.Q.value = 1.8;
+    body.gain.value = 4.5;
+
+    const peakGain = 0.14 * velocity * state.guitarVolume;
+    gainMaster.gain.setValueAtTime(0.0001, time);
+    gainMaster.gain.linearRampToValueAtTime(peakGain, time + 0.007);
+    gainMaster.gain.exponentialRampToValueAtTime(0.0008, time + duration);
+
+    osc1.connect(g1);
+    osc2.connect(g2);
+    g1.connect(filter);
+    g2.connect(filter);
+    filter.connect(body);
+    body.connect(gainMaster);
+    gainMaster.connect(ac.destination);
+
+    osc1.start(time);
+    osc2.start(time);
+    osc1.stop(time + duration + 0.03);
+    osc2.stop(time + duration + 0.03);
+  }
+
+  // Strum a DADGAD chord ('down' | 'up' | 'bass' | 'chop' | 'arp')
+  function strumChord(chordName, style = 'down', time = null, dyn = 0.75) {
+    const ac = ensureAudio();
+    const t0 = time ?? ac.currentTime + 0.01;
+    const chord = DADGAD_CHORDS[chordName] || DADGAD_CHORDS['D5'];
+
+    // Update UI chord readout
+    $('active-chord-badge').textContent = chordName;
+
+    if (style === 'bass') {
+      pluckString(chord.bass, t0, dyn * 0.95, 0.75);
+      // subtle octave/fifth bloom
+      pluckString(chord.notes[1], t0 + 0.014, dyn * 0.45, 0.5);
+      return;
+    }
+
+    if (style === 'chop') {
+      // Muted percussive Irish trad backbeat chop
+      chord.notes.slice(1).forEach((m, i) => {
+        pluckString(m, t0 + i * 0.006, dyn * 0.55, 0.12);
+      });
+      return;
+    }
+
+    if (style === 'arp') {
+      // Flowing Slow Air DADGAD roll
+      chord.notes.forEach((m, i) => {
+        pluckString(m, t0 + i * 0.065, dyn * (0.6 + i * 0.06), 1.9);
+      });
+      return;
+    }
+
+    const notes = style === 'up' ? [...chord.notes].reverse().slice(0, 4) : chord.notes;
+    const spread = style === 'up' ? 0.012 : 0.018;
+    const dur = style === 'up' ? 0.35 : 0.72;
+    notes.forEach((m, i) => {
+      pluckString(m, t0 + i * spread, dyn * (style === 'up' ? 0.62 : 0.8), dur);
+    });
+  }
+
+  // =========================================================================
+  // 5. LIVE MICROPHONE & MONOPHONIC PITCH TRACKER (YIN-STYLE AUTOCORRELATION)
+  // =========================================================================
+  async function toggleMic() {
+    if (state.micActive) {
+      stopMic();
+      return;
+    }
+    try {
+      const ac = ensureAudio();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
+      });
+      state.micStream = stream;
+      state.micSource = ac.createMediaStreamSource(stream);
+
+      // Highpass to remove room rumble / low breath puffs
+      state.highpass = ac.createBiquadFilter();
+      state.highpass.type = 'highpass';
+      state.highpass.frequency.value = 220;
+
+      // Optional Uilleann Pipes D-drone notch filters (73.4Hz, 146.8Hz, 293.7Hz)
+      state.droneNotches = [73.42, 146.83, 293.66].map((f) => {
+        const nf = ac.createBiquadFilter();
+        nf.type = 'notch';
+        nf.frequency.value = f;
+        nf.Q.value = 14;
+        return nf;
+      });
+
+      state.analyser = ac.createAnalyser();
+      state.analyser.fftSize = 4096;
+      state.analyser.smoothingTimeConstant = 0.0;
+
+      rebuildMicChain();
+      state.micActive = true;
+      $('mic-label').textContent = 'Mic Active (Stop)';
+      $('mic-dot').classList.add('pulse-dot');
+      $('input-source-badge').textContent = 'Live Mic';
+      hideBanner();
+    } catch (err) {
+      showBanner(`Microphone access unavailable (${err.message}). You can still test everything right now using "Test with Demo Whistle", or open this HTML file directly in Chrome/Edge.`);
+    }
+  }
+
+  function rebuildMicChain() {
+    if (!state.micSource || !state.analyser) return;
+    try { state.micSource.disconnect(); } catch (_) {}
+    try { state.highpass.disconnect(); } catch (_) {}
+    state.droneNotches.forEach(n => { try { n.disconnect(); } catch (_) {} });
+
+    // Adjust highpass by instrument
+    state.highpass.frequency.value = state.instrument === 'accordion' ? 160 : 235;
+
+    let node = state.micSource;
+    node.connect(state.highpass);
+    node = state.highpass;
+
+    if ($('opt-drone-notch').checked) {
+      state.droneNotches.forEach((nf) => {
+        node.connect(nf);
+        node = nf;
+      });
+    }
+    node.connect(state.analyser);
+  }
+
+  function stopMic() {
+    if (state.micStream) {
+      state.micStream.getTracks().forEach(t => t.stop());
+      state.micStream = null;
+    }
+    state.micActive = false;
+    $('mic-label').textContent = 'Enable Mic';
+    $('mic-dot').classList.remove('pulse-dot');
+    if (!state.demoActive) $('input-source-badge').textContent = 'Idle';
+  }
+
+  // Normalized autocorrelation pitch detector tailored for woodwinds/pipes/accordion
+  const timeDomainBuf = new Float32Array(4096);
+  function detectPitch(buf, sampleRate) {
+    let rms = 0;
+    for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
+    rms = Math.sqrt(rms / buf.length);
+
+    const gate = Number($('slider-gate').value) / 1000;
+    if (rms < gate) return { freq: null, rms };
+
+    // Pitch range by instrument
+    const minFreq = state.instrument === 'accordion' ? 175 : 260;
+    const maxFreq = 1350;
+    const minLag = Math.floor(sampleRate / maxFreq);
+    const maxLag = Math.floor(sampleRate / minFreq);
+
+    // Difference function (YIN-like CMNDF for clean octave accuracy)
+    const size = Math.min(2048, buf.length - maxLag);
+    const diff = new Float32Array(maxLag + 1);
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let sum = 0;
+      for (let i = 0; i < size; i += 2) {
+        const d = buf[i] - buf[i + lag];
+        sum += d * d;
+      }
+      diff[lag] = sum;
+    }
+
+    let runningSum = 0;
+    let bestLag = -1;
+    let bestVal = 1.0;
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      runningSum += diff[lag];
+      const cmndf = runningSum > 0 ? (diff[lag] * (lag - minLag + 1)) / runningSum : 1;
+      if (cmndf < 0.16 && cmndf < bestVal) {
+        bestVal = cmndf;
+        bestLag = lag;
+      }
+    }
+
+    if (bestLag === -1) return { freq: null, rms };
+
+    // Parabolic interpolation around bestLag
+    const y0 = diff[bestLag - 1] ?? diff[bestLag];
+    const y1 = diff[bestLag];
+    const y2 = diff[bestLag + 1] ?? diff[bestLag];
+    const denom = 2 * (2 * y1 - y2 - y0);
+    const shift = denom !== 0 ? (y2 - y0) / denom : 0;
+    const refinedLag = bestLag + Math.max(-0.5, Math.min(0.5, shift));
+
+    return { freq: sampleRate / refinedLag, rms };
+  }
+
+  // =========================================================================
+  // 6. MELODY TRACKING, ORNAMENT FILTERING & LIVE SCORE FOLLOWING
+  // =========================================================================
+  function ingestLivePitch(freq, rms, nowMs) {
+    state.liveRms = rms;
+    state.smoothedRms = state.smoothedRms * 0.8 + rms * 0.2;
+
+    // Level meter UI
+    const db = rms > 0.0001 ? Math.max(-60, Math.round(20 * Math.log10(rms))) : -60;
+    $('live-db').textContent = rms > 0.0001 ? `${db} dB` : '-∞ dB';
+    $('level-bar').style.width = `${Math.min(100, Math.round(rms * 420))}%`;
+
+    let midi = null;
+    if (freq && freq > 150 && freq < 1600) {
+      midi = Math.round(69 + 12 * Math.log2(freq / 440));
+    }
+
+    // Ornamentation filter: require 3 consecutive frames (~50ms) before accepting a new pitch
+    const requireStable = $('opt-ornament-filter').checked ? 3 : 1;
+    if (midi === state.candidateMidi) {
+      state.candidateFrames++;
+    } else {
+      state.candidateMidi = midi;
+      state.candidateFrames = 1;
+    }
+
+    if (state.candidateFrames >= requireStable && midi !== null) {
+      if (midi !== state.stableNoteMidi) {
+        // Note change onset!
+        handleNoteOnset(midi, nowMs);
+      }
+      state.stableNoteMidi = midi;
+    }
+
+    $('live-note').textContent = midi ? midiToName(midi) : '--';
+    $('live-freq').textContent = freq ? `${Math.round(freq)} Hz` : '-- Hz';
+
+    state.pitchHistory.push(midi);
+    if (state.pitchHistory.length > 140) state.pitchHistory.shift();
+  }
+
+  function handleNoteOnset(midi, nowMs) {
+    const pc = ((midi % 12) + 12) % 12;
+    state.recentPCs.push({ pc, midi, time: nowMs });
+    if (state.recentPCs.length > 16) state.recentPCs.shift();
+
+    // Update Free Jam recent note chips
+    if (state.activeTab === 'freejam') {
+      renderFreeJamHistory();
+    }
+
+    // Adaptive tempo tracking from note articulation intervals
+    if ($('opt-follow-tempo').checked && state.rhythm !== 'air') {
+      const dt = nowMs - state.lastOnsetTime;
+      state.lastOnsetTime = nowMs;
+      if (dt > 130 && dt < 650) {
+        state.onsetIntervals.push(dt);
+        if (state.onsetIntervals.length > 12) state.onsetIntervals.shift();
+        if (state.onsetIntervals.length >= 6) {
+          // Estimate beat period from median subdivision
+          const sorted = [...state.onsetIntervals].sort((a, b) => a - b);
+          const med = sorted[Math.floor(sorted.length / 2)];
+          const mult = (state.rhythm === 'jig' || state.rhythm === 'slipjig') ? 3 : 2;
+          const estBpm = 60000 / (med * mult);
+          if (estBpm >= state.bpm * 0.72 && estBpm <= state.bpm * 1.32) {
+            state.liveBpm = state.liveBpm * 0.88 + estBpm * 0.12;
+            $('live-bpm').textContent = Math.round(state.liveBpm);
+          }
+        }
+      }
+    }
+
+    // If Teaching Mode is active: record pitch class into current bar
+    if (state.isTeaching && state.bars[state.currentBar]) {
+      const bar = state.bars[state.currentBar];
+      bar.pcCounts[pc] = (bar.pcCounts[pc] || 0) + 1;
+      bar.taught = true;
+      bar.chord = inferBestChord(bar.pcCounts, state.mode);
+      renderBarGrids();
+    }
+
+    // If Playing in Slow Air (Rubato) mode: trigger guitar on phrase landings
+    if (state.isPlaying && state.rhythm === 'air') {
+      if (state.activeTab === 'follow') {
+        advanceRubatoFollower(pc, nowMs);
+      } else {
+        maybeUpdateFreeJamChord(nowMs, true);
+      }
+    }
+
+    // If Playing in Free Jam (rhythmic): update target chord from recent melody
+    if (state.isPlaying && state.activeTab === 'freejam' && state.rhythm !== 'air') {
+      maybeUpdateFreeJamChord(nowMs, false);
+    }
+  }
+
+  // Score best DADGAD chord in current mode for a pitch-class histogram
+  function inferBestChord(pcCounts, modeKey) {
+    const palette = MODE_PALETTES[modeKey] || MODE_PALETTES['D_maj'];
+    let bestChord = palette[0];
+    let bestScore = -1;
+
+    for (const cname of palette) {
+      const chord = DADGAD_CHORDS[cname];
+      let score = 0;
+      for (const [pcStr, count] of Object.entries(pcCounts)) {
+        const pc = Number(pcStr);
+        if (chord.pcs[0] === pc) score += count * 2.2;      // root match
+        else if (chord.pcs.includes(pc)) score += count * 1.4; // chord tone
+        else score -= count * 0.25;
+      }
+      // Slight preference for tonic/modal stability on ties
+      if (cname === palette[0]) score += 0.35;
+      if (score > bestScore) {
+        bestScore = score;
+        bestChord = cname;
+      }
+    }
+    return bestChord;
+  }
+
+  // Score how well recent live notes match a taught bar's pitch-class fingerprint
+  function barMatchScore(barIdx, recentWindow) {
+    const bar = state.bars[barIdx];
+    if (!bar || !bar.pcCounts) return 0;
+    const total = Object.values(bar.pcCounts).reduce((a, b) => a + b, 0);
+    if (total === 0) return 0;
+    let hits = 0;
+    for (const item of recentWindow) {
+      if (bar.pcCounts[item.pc]) hits += (bar.pcCounts[item.pc] / total) + 0.5;
+    }
+    return hits / Math.max(1, recentWindow.length);
+  }
+
+  // Called at bar boundaries in Live Follow mode to check if player stayed on track, repeated Part A, or jumped to Part B
+  function evaluateScoreFollower() {
+    const now = performance.now();
+    const recent = state.recentPCs.filter(x => now - x.time < 2200);
+    if (recent.length < 2) {
+      $('follow-confidence').textContent = 'Follower: Waiting for melody...';
+      return (state.currentBar + 1) % 16;
+    }
+
+    const nextSequential = (state.currentBar + 1) % 16;
+    const candidates = [
+      { bar: nextSequential, bias: 0.25 },          // natural progression
+      { bar: state.currentBar, bias: 0.05 },        // held / repeated bar
+      { bar: 0, bias: state.currentBar === 7 ? 0.22 : 0.0 },  // AABB repeat Part A
+      { bar: 8, bias: state.currentBar === 15 ? 0.22 : 0.0 }, // AABB repeat Part B
+    ];
+
+    let best = candidates[0];
+    let bestScore = -1;
+    for (const c of candidates) {
+      const s = barMatchScore(c.bar, recent) + c.bias;
+      if (s > bestScore) {
+        bestScore = s;
+        best = c;
+      }
+    }
+
+    const pct = Math.min(99, Math.round(bestScore * 100));
+    $('follow-confidence').textContent = `Follower: Bar ${best.bar + 1} (${pct}% match)`;
+    return best.bar;
+  }
+
+  function advanceRubatoFollower(pc, nowMs) {
+    if (nowMs - state.freeJamLastChange < 1400) return;
+    const nextBar = evaluateScoreFollower();
+    state.currentBar = nextBar;
+    state.freeJamLastChange = nowMs;
+    const dyn = getLiveDynamic();
+    strumChord(state.bars[state.currentBar].chord, 'arp', null, dyn);
+    renderBarGrids();
+  }
+
+  function maybeUpdateFreeJamChord(nowMs, triggerArp) {
+    const activity = Number($('slider-activity').value); // 1=Sparse, 2=Balanced, 3=Active
+    const minCooldown = activity === 1 ? 2600 : activity === 2 ? 1400 : 750;
+    if (nowMs - state.freeJamLastChange < minCooldown) return;
+
+    const recent = state.recentPCs.filter(x => nowMs - x.time < 1800);
+    if (recent.length < 2) return;
+
+    const counts = {};
+    recent.forEach(r => { counts[r.pc] = (counts[r.pc] || 0) + 1; });
+    const nextChord = inferBestChord(counts, state.mode);
+    if (nextChord !== state.freeJamChord || triggerArp) {
+      state.freeJamChord = nextChord;
+      state.freeJamLastChange = nowMs;
+      if (triggerArp) {
+        strumChord(state.freeJamChord, 'arp', null, getLiveDynamic());
+      }
+    }
+  }
+
+  function getLiveDynamic() {
+    if (!$('opt-follow-dynamics').checked) return 0.78;
+    if (!state.micActive && !state.demoActive) return 0.78;
+    // Map smoothed RMS (0.01..0.18) to velocity (0.42..1.0)
+    return Math.max(0.42, Math.min(1.0, 0.38 + state.smoothedRms * 4.2));
+  }
+
+  // =========================================================================
+  // 7. RHYTHM SCHEDULER (REEL, JIG, SLIP JIG, HORNPIPE, SLOW AIR)
+  // =========================================================================
+  const RHYTHM_PATTERNS = {
+    // 8 eighth-note subdivisions per bar
+    reel: {
+      stepsPerBar: 8,
+      subDivPerBeat: 2,
+      pattern: ['bass', null, 'up', 'chop', 'bass', 'up', 'down', 'up']
+    },
+    // 6 eighth-note subdivisions per bar (2 dotted-quarter beats)
+    jig: {
+      stepsPerBar: 6,
+      subDivPerBeat: 3,
+      pattern: ['bass', null, 'up', 'down', null, 'up']
+    },
+    // 9 eighth-note subdivisions per bar (3 dotted-quarter beats)
+    slipjig: {
+      stepsPerBar: 9,
+      subDivPerBeat: 3,
+      pattern: ['bass', null, 'up', 'down', null, 'up', 'chop', null, 'up']
+    },
+    // 8 swung eighth-note subdivisions per bar
+    hornpipe: {
+      stepsPerBar: 8,
+      subDivPerBeat: 2,
+      swing: 0.14,
+      pattern: ['bass', null, 'down', 'up', 'bass', null, 'chop', 'up']
+    },
+    // Slow air handled rubato-style, with gentle fallback pulse if no mic
+    air: {
+      stepsPerBar: 3,
+      subDivPerBeat: 1,
+      pattern: ['arp', null, null]
+    }
+  };
+
+  function startPlayback(teaching = false) {
+    const ac = ensureAudio();
+    stopPlayback();
+
+    state.isTeaching = teaching;
+    state.isPlaying = true;
+    state.currentBar = 0;
+    state.currentSubBeat = 0;
+    state.liveBpm = state.bpm;
+    state.nextStepTime = ac.currentTime + 0.06;
+
+    if (teaching) {
+      $('teach-dot').classList.remove('hidden');
+      $('teach-dot').classList.add('pulse-dot');
+      $('teach-label').textContent = 'Recording Tune... (Click Stop when done)';
+      state.bars.forEach(b => { b.pcCounts = {}; b.taught = false; });
+      renderBarGrids();
+    }
+
+    if (state.rhythm === 'air' && !teaching && (state.micActive || state.demoActive)) {
+      // Pure rubato: wait for live melody phrase arrivals, give an initial welcoming chord
+      const initChord = state.activeTab === 'follow' ? state.bars[0].chord : state.freeJamChord;
+      strumChord(initChord, 'arp', ac.currentTime + 0.05, 0.72);
+      renderBarGrids();
+      return;
+    }
+
+    state.schedulerTimer = setInterval(runScheduler, 25);
+    renderBarGrids();
+  }
+
+  function stopPlayback() {
+    state.isPlaying = false;
+    state.isTeaching = false;
+    if (state.schedulerTimer) {
+      clearInterval(state.schedulerTimer);
+      state.schedulerTimer = null;
+    }
+    $('teach-dot').classList.add('hidden');
+    $('teach-dot').classList.remove('pulse-dot');
+    $('teach-label').textContent = 'Teach Tune (Play Once)';
+    $('follow-confidence').textContent = 'Follower: Stopped';
+    renderBarGrids();
+  }
+
+  function runScheduler() {
+    if (!state.isPlaying || !state.audioCtx) return;
+    const ac = state.audioCtx;
+    const spec = RHYTHM_PATTERNS[state.rhythm] || RHYTHM_PATTERNS.reel;
+
+    while (state.nextStepTime < ac.currentTime + 0.12) {
+      const step = state.currentSubBeat;
+      const action = spec.pattern[step];
+
+      if (state.isTeaching) {
+        // Soft wooden click pulse while teaching so bars stay aligned
+        if (step === 0 || step === Math.floor(spec.stepsPerBar / 2)) {
+          playClick(state.nextStepTime, step === 0);
+        }
+      } else if (action) {
+        const chordName = state.activeTab === 'follow'
+          ? (state.bars[state.currentBar]?.chord || 'D5')
+          : state.freeJamChord;
+        const dyn = getLiveDynamic();
+        strumChord(chordName, action, state.nextStepTime, dyn);
+      }
+
+      // Compute step duration using liveBpm
+      const bpm = Math.max(45, Math.min(175, state.liveBpm));
+      const beatSec = 60 / bpm;
+      let stepSec = beatSec / spec.subDivPerBeat;
+      if (spec.swing) {
+        stepSec *= (step % 2 === 0) ? (1 + spec.swing) : (1 - spec.swing);
+      }
+
+      state.nextStepTime += stepSec;
+      state.currentSubBeat++;
+
+      if (state.currentSubBeat >= spec.stepsPerBar) {
+        state.currentSubBeat = 0;
+        if (state.activeTab === 'follow' && !state.isTeaching && (state.micActive || state.demoActive)) {
+          state.currentBar = evaluateScoreFollower();
+        } else {
+          state.currentBar = (state.currentBar + 1) % 16;
+        }
+        renderBarGrids();
+      }
+    }
+  }
+
+  function playClick(time, accent) {
+    const ac = ensureAudio();
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(accent ? 1100 : 780, time);
+    g.gain.setValueAtTime(0.08, time);
+    g.gain.exponentialRampToValueAtTime(0.001, time + 0.035);
+    osc.connect(g);
+    g.connect(ac.destination);
+    osc.start(time);
+    osc.stop(time + 0.04);
+  }
+
+  // =========================================================================
+  // 8. DEMO WHISTLE (PLAYS THROUGH THE REAL FOLLOWER SO USER CAN TEST INSTANTLY)
+  // =========================================================================
+  function toggleDemoWhistle() {
+    if (state.demoActive) {
+      stopDemoWhistle();
+      return;
+    }
+    ensureAudio();
+    state.demoActive = true;
+    $('btn-demo').textContent = 'Stop Demo Whistle';
+    $('input-source-badge').textContent = 'Demo Low Whistle';
+
+    if (!state.isPlaying) {
+      startPlayback(false);
+    }
+
+    let demoBar = 0;
+    let demoNoteIdx = 0;
+
+    function playNextDemoNote() {
+      if (!state.demoActive) return;
+      const presetKey = $('sel-preset').value;
+      const preset = PRESETS[presetKey] || PRESETS.kesh;
+      const barNotes = (preset.melody && preset.melody[demoBar]?.length)
+        ? preset.melody[demoBar]
+        : [62, 64, 66, 67, 69, 71];
+
+      const midi = barNotes[demoNoteIdx % barNotes.length];
+      const freq = midiToFreq(midi);
+
+      // Synthesize a warm breathy Low Whistle tone
+      const ac = state.audioCtx;
+      const t = ac.currentTime;
+      const spec = RHYTHM_PATTERNS[state.rhythm] || RHYTHM_PATTERNS.jig;
+      const effBpm = state.bpm * state.demoSpeed;
+      const noteSec = (60 / effBpm) / spec.subDivPerBeat;
+
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      const lpf = ac.createBiquadFilter();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      lpf.type = 'lowpass';
+      lpf.frequency.value = 1800;
+
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.01, t + noteSec * 0.92);
+
+      osc.connect(lpf);
+      lpf.connect(g);
+      g.connect(ac.destination);
+      osc.start(t);
+      osc.stop(t + noteSec);
+
+      // Feed directly into the live pitch & onset tracker!
+      const simulatedRms = 0.09 + Math.sin(performance.now() / 900) * 0.03;
+      ingestLivePitch(freq, simulatedRms, performance.now());
+
+      demoNoteIdx++;
+      if (demoNoteIdx >= barNotes.length) {
+        demoNoteIdx = 0;
+        demoBar = (demoBar + 1) % 16;
+      }
+
+      state.demoTimer = setTimeout(playNextDemoNote, noteSec * 1000);
+    }
+
+    playNextDemoNote();
+  }
+
+  function stopDemoWhistle() {
+    state.demoActive = false;
+    if (state.demoTimer) clearTimeout(state.demoTimer);
+    $('btn-demo').textContent = 'Test with Demo Whistle';
+    $('input-source-badge').textContent = state.micActive ? 'Live Mic' : 'Idle';
+  }
+
+  // =========================================================================
+  // 9. WEB MIDI OUT & STANDARD MIDI FILE (.MID) EXPORT FOR REASON
+  // =========================================================================
+  async function connectWebMidi() {
+    if (!navigator.requestMIDIAccess) {
+      showBanner('Web MIDI is not supported in this browser. Open this file in Chrome or Edge to route live MIDI directly into Reason.');
+      return;
+    }
+    try {
+      state.midiAccess = await navigator.requestMIDIAccess();
+      populateMidiOutputs();
+      state.midiAccess.onstatechange = populateMidiOutputs;
+      $('midi-status').textContent = 'Ready';
+    } catch (err) {
+      showBanner(`Web MIDI permission denied or unavailable (${err.message}).`);
+    }
+  }
+
+  function populateMidiOutputs() {
+    const sel = $('sel-midi-out');
+    sel.innerHTML = '';
+    const outputs = Array.from(state.midiAccess.outputs.values());
+    if (outputs.length === 0) {
+      sel.innerHTML = '<option value="">No MIDI Ports Found (Enable IAC / loopMIDI)</option>';
+      sel.disabled = true;
+      state.midiOutput = null;
+      return;
+    }
+    outputs.forEach((out) => {
+      const opt = document.createElement('option');
+      opt.value = out.id;
+      opt.textContent = out.name || out.id;
+      sel.appendChild(opt);
+    });
+    sel.disabled = false;
+    state.midiOutput = outputs[0];
+    $('midi-status').textContent = `Out: ${state.midiOutput.name.slice(0, 18)}`;
+  }
+
+  // Export current 16-bar DADGAD progression as a clean Type-0 .mid file for Reason
+  function exportMidiFile() {
+    const ticksPerBeat = 480;
+    const spec = RHYTHM_PATTERNS[state.rhythm] || RHYTHM_PATTERNS.reel;
+    const events = [];
+
+    let tick = 0;
+    const stepTicks = Math.round(ticksPerBeat / spec.subDivPerBeat);
+
+    state.bars.forEach((bar) => {
+      const chord = DADGAD_CHORDS[bar.chord] || DADGAD_CHORDS['D5'];
+      spec.pattern.forEach((action) => {
+        if (action) {
+          const notes = action === 'bass' ? [chord.bass, chord.notes[1]] : chord.notes;
+          const dur = action === 'chop' ? Math.round(stepTicks * 0.5) : Math.round(stepTicks * 1.6);
+          notes.forEach((m, idx) => {
+            const onTick = tick + idx * 8;
+            events.push({ tick: onTick, data: [0x90, m, action === 'bass' ? 96 : 78] });
+            events.push({ tick: onTick + dur, data: [0x80, m, 0] });
+          });
+        }
+        tick += stepTicks;
+      });
+    });
+
+    events.sort((a, b) => a.tick - b.tick);
+
+    const trackBytes = [];
+    // Tempo meta-event
+    const usPerBeat = Math.round(60000000 / state.bpm);
+    trackBytes.push(0x00, 0xFF, 0x51, 0x03, (usPerBeat >> 16) & 0xFF, (usPerBeat >> 8) & 0xFF, usPerBeat & 0xFF);
+
+    let lastTick = 0;
+    for (const ev of events) {
+      const delta = Math.max(0, ev.tick - lastTick);
+      lastTick = ev.tick;
+      writeVarLen(trackBytes, delta);
+      trackBytes.push(...ev.data);
+    }
+    // End of track
+    trackBytes.push(0x00, 0xFF, 0x2F, 0x00);
+
+    const header = [
+      0x4D, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06,
+      0x00, 0x00, 0x00, 0x01, (ticksPerBeat >> 8) & 0xFF, ticksPerBeat & 0xFF
+    ];
+    const len = trackBytes.length;
+    const trackHeader = [
+      0x4D, 0x54, 0x72, 0x6B,
+      (len >> 24) & 0xFF, (len >> 16) & 0xFF, (len >> 8) & 0xFF, len & 0xFF
+    ];
+
+    const bytes = new Uint8Array([...header, ...trackHeader, ...trackBytes]);
+    const blob = new Blob([bytes], { type: 'audio/midi' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tradfollow-dadgad-${state.rhythm}-${state.bpm}bpm.mid`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function writeVarLen(arr, val) {
+    let buffer = val & 0x7F;
+    while ((val >>= 7)) {
+      buffer <<= 8;
+      buffer |= ((val & 0x7F) | 0x80);
+    }
+    while (true) {
+      arr.push(buffer & 0xFF);
+      if (buffer & 0x80) buffer >>= 8;
+      else break;
+    }
+  }
+
+  // =========================================================================
+  // 10. UI RENDERING & CANVAS VISUALIZER
+  // =========================================================================
+  function loadPreset(key) {
+    const p = PRESETS[key] || PRESETS.kesh;
+    state.rhythm = p.rhythm;
+    state.mode = p.mode;
+    state.bpm = p.bpm;
+    state.liveBpm = p.bpm;
+    state.freeJamChord = p.chords[0];
+
+    $('sel-rhythm').value = p.rhythm;
+    $('sel-mode').value = p.mode;
+    $('input-bpm').value = p.bpm;
+    $('live-bpm').textContent = p.bpm;
+
+    state.bars = p.chords.map((chord, idx) => {
+      const pcCounts = {};
+      (p.melody[idx] || []).forEach(m => {
+        const pc = ((m % 12) + 12) % 12;
+        pcCounts[pc] = (pcCounts[pc] || 0) + 1;
+      });
+      return { chord, pcCounts, taught: (p.melody[idx]?.length || 0) > 0 };
+    });
+
+    state.currentBar = 0;
+    renderBarGrids();
+  }
+
+  function renderBarGrids() {
+    const gridA = $('grid-part-a');
+    const gridB = $('grid-part-b');
+    gridA.innerHTML = '';
+    gridB.innerHTML = '';
+
+    state.bars.forEach((bar, idx) => {
+      const btn = document.createElement('button');
+      btn.className = 'bar-cell text-left p-2 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] transition flex flex-col justify-between min-h-[54px]';
+      btn.dataset.active = (state.isPlaying && state.currentBar === idx) ? 'true' : 'false';
+      btn.dataset.taught = bar.taught ? 'true' : 'false';
+
+      btn.innerHTML = `
+        <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+          <span>${idx + 1}</span>
+          <span>${bar.taught ? '●' : '○'}</span>
+        </div>
+        <div class="text-sm font-bold font-mono mt-0.5">${bar.chord}</div>
+      `;
+      btn.onclick = () => openChordEditor(idx);
+
+      if (idx < 8) gridA.appendChild(btn);
+      else gridB.appendChild(btn);
+    });
+  }
+
+  function openChordEditor(barIdx) {
+    state.editingBar = barIdx;
+    $('editor-bar-label').textContent = `Bar ${barIdx + 1} Chord:`;
+    const container = $('chord-picker-buttons');
+    container.innerHTML = '';
+
+    Object.keys(DADGAD_CHORDS).forEach((cname) => {
+      const b = document.createElement('button');
+      const isCurrent = state.bars[barIdx].chord === cname;
+      b.className = `px-2 py-1 rounded border text-xs font-mono transition ${
+        isCurrent
+          ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]'
+          : 'border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]'
+      }`;
+      b.textContent = cname;
+      b.onclick = () => {
+        state.bars[barIdx].chord = cname;
+        strumChord(cname, 'down', null, 0.72);
+        renderBarGrids();
+        openChordEditor(barIdx);
+      };
+      container.appendChild(b);
+    });
+    $('chord-editor').classList.remove('hidden');
+  }
+
+  function renderFreeJamHistory() {
+    const el = $('freejam-history');
+    const items = state.recentPCs.slice(-10);
+    el.innerHTML = items.map(it =>
+      `<span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">${midiToName(it.midi)}</span>`
+    ).join('');
+  }
+
+  function drawCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width > 0 && (canvas.width !== Math.floor(rect.width * dpr) || canvas.height !== Math.floor(rect.height * dpr))) {
+      canvas.width = Math.floor(rect.width * dpr);
+      canvas.height = Math.floor(rect.height * dpr);
+    }
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx2d.clearRect(0, 0, w, h);
+
+    const cs = getComputedStyle(document.documentElement);
+    const fg = cs.getPropertyValue('--muted-foreground').trim() || '#888';
+    const primary = cs.getPropertyValue('--primary').trim() || '#2563eb';
+    const border = cs.getPropertyValue('--border').trim() || '#333';
+
+    // Horizontal reference lines (D4=62, A4=69, D5=74)
+    const refNotes = [{ m: 62, label: 'D4' }, { m: 69, label: 'A4' }, { m: 74, label: 'D5' }];
+    ctx2d.font = `${Math.round(11 * dpr)}px monospace`;
+    refNotes.forEach(r => {
+      const y = h - ((r.m - 55) / 28) * h;
+      ctx2d.strokeStyle = border;
+      ctx2d.lineWidth = 1;
+      ctx2d.beginPath();
+      ctx2d.moveTo(0, y);
+      ctx2d.lineTo(w, y);
+      ctx2d.stroke();
+      ctx2d.fillStyle = fg;
+      ctx2d.fillText(r.label, 6 * dpr, y - 3 * dpr);
+    });
+
+    // Plot pitch contour
+    const hist = state.pitchHistory;
+    if (hist.length > 1) {
+      ctx2d.strokeStyle = primary;
+      ctx2d.lineWidth = 2.2 * dpr;
+      ctx2d.beginPath();
+      let started = false;
+      for (let i = 0; i < hist.length; i++) {
+        const m = hist[i];
+        if (m == null) {
+          started = false;
+          continue;
+        }
+        const x = (i / (hist.length - 1)) * w;
+        const y = h - Math.max(0.05, Math.min(0.95, (m - 55) / 28)) * h;
+        if (!started) {
+          ctx2d.moveTo(x, y);
+          started = true;
+        } else {
+          ctx2d.lineTo(x, y);
+        }
+      }
+      ctx2d.stroke();
+    }
+  }
+
+  function mainLoop() {
+    if (state.micActive && state.analyser && state.audioCtx) {
+      state.analyser.getFloatTimeDomainData(timeDomainBuf);
+      const { freq, rms } = detectPitch(timeDomainBuf, state.audioCtx.sampleRate);
+      ingestLivePitch(freq, rms, performance.now());
+    }
+    drawCanvas();
+    requestAnimationFrame(mainLoop);
+  }
+
+  function showBanner(msg) {
+    $('status-text').textContent = msg;
+    $('status-banner').classList.remove('hidden');
+  }
+  function hideBanner() {
+    $('status-banner').classList.add('hidden');
+  }
+
+  // =========================================================================
+  // 11. EVENT LISTENERS
+  // =========================================================================
+  $('btn-mic').onclick = toggleMic;
+  $('btn-demo').onclick = toggleDemoWhistle;
+  $('status-close').onclick = hideBanner;
+
+  // Instrument buttons
+  document.querySelectorAll('.inst-btn').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('.inst-btn').forEach(b => b.dataset.active = 'false');
+      btn.dataset.active = 'true';
+      state.instrument = btn.dataset.inst;
+      // Auto-enable drone notch filter for Uilleann Pipes
+      $('opt-drone-notch').checked = (state.instrument === 'pipes');
+      rebuildMicChain();
+    };
+  });
+
+  $('opt-drone-notch').onchange = rebuildMicChain;
+
+  // Mode Tabs
+  $('tab-follow').onclick = () => {
+    state.activeTab = 'follow';
+    $('tab-follow').dataset.active = 'true';
+    $('tab-freejam').dataset.active = 'false';
+    $('panel-follow').classList.remove('hidden');
+    $('panel-freejam').classList.add('hidden');
+  };
+  $('tab-freejam').onclick = () => {
+    state.activeTab = 'freejam';
+    $('tab-follow').dataset.active = 'false';
+    $('tab-freejam').dataset.active = 'true';
+    $('panel-follow').classList.add('hidden');
+    $('panel-freejam').classList.remove('hidden');
+  };
+
+  $('sel-rhythm').onchange = (e) => { state.rhythm = e.target.value; };
+  $('sel-mode').onchange = (e) => {
+    state.mode = e.target.value;
+    state.freeJamChord = (MODE_PALETTES[state.mode] || ['D5'])[0];
+  };
+  $('input-bpm').onchange = (e) => {
+    const v = Math.max(45, Math.min(165, Number(e.target.value) || 108));
+    state.bpm = v;
+    state.liveBpm = v;
+    $('live-bpm').textContent = v;
+  };
+
+  $('btn-tap').onclick = () => {
+    const now = performance.now();
+    state.tapTimes = state.tapTimes.filter(t => now - t < 2500);
+    state.tapTimes.push(now);
+    if (state.tapTimes.length >= 2) {
+      let sum = 0;
+      for (let i = 1; i < state.tapTimes.length; i++) sum += state.tapTimes[i] - state.tapTimes[i - 1];
+      const bpm = Math.round(60000 / (sum / (state.tapTimes.length - 1)));
+      if (bpm >= 45 && bpm <= 165) {
+        state.bpm = bpm;
+        state.liveBpm = bpm;
+        $('input-bpm').value = bpm;
+        $('live-bpm').textContent = bpm;
+      }
+    }
+  };
+
+  $('btn-teach').onclick = () => startPlayback(true);
+  $('btn-play-follow').onclick = () => startPlayback(false);
+  $('btn-stop').onclick = stopPlayback;
+  $('btn-freejam-start').onclick = () => startPlayback(false);
+  $('btn-freejam-stop').onclick = stopPlayback;
+  $('sel-preset').onchange = (e) => loadPreset(e.target.value);
+  $('editor-close').onclick = () => $('chord-editor').classList.add('hidden');
+
+  $('slider-gate').oninput = (e) => {
+    $('gate-val').textContent = `${(Number(e.target.value) / 10).toFixed(1)}%`;
+  };
+  $('slider-vol').oninput = (e) => {
+    state.guitarVolume = Number(e.target.value) / 100;
+    $('vol-val').textContent = `${e.target.value}%`;
+  };
+  $('slider-tone').oninput = (e) => {
+    state.guitarTone = Number(e.target.value) / 100;
+    $('tone-val').textContent = `${e.target.value}%`;
+  };
+  $('slider-demo-speed').oninput = (e) => {
+    state.demoSpeed = Number(e.target.value) / 100;
+    $('demo-speed-val').textContent = `${state.demoSpeed.toFixed(2)}x`;
+  };
+  $('slider-activity').oninput = (e) => {
+    const labels = { 1: 'Sparse', 2: 'Balanced', 3: 'Active' };
+    $('activity-label').textContent = labels[e.target.value] || 'Balanced';
+  };
+
+  document.querySelectorAll('.audition-btn').forEach(btn => {
+    btn.onclick = () => {
+      ensureAudio();
+      strumChord(btn.dataset.audition, 'down', null, 0.8);
+    };
+  });
+
+  $('btn-midi-connect').onclick = connectWebMidi;
+  $('sel-midi-out').onchange = (e) => {
+    if (state.midiAccess) {
+      state.midiOutput = state.midiAccess.outputs.get(e.target.value) || null;
+      $('midi-status').textContent = state.midiOutput ? `Out: ${state.midiOutput.name.slice(0, 18)}` : 'No Output';
+    }
+  };
+  $('opt-mute-local').onchange = (e) => { state.muteLocalGuitar = e.target.checked; };
+  $('btn-export-midi').onclick = exportMidiFile;
+
+  window.addEventListener('themechange', drawCanvas);
+
+  // Initialize with The Kesh Jig
+  loadPreset('kesh');
+  requestAnimationFrame(mainLoop);
+})();
+</script>
+</body>
+</html>
